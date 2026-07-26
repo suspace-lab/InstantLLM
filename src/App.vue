@@ -1122,15 +1122,21 @@ onBeforeUnmount(() => {
 <template>
   <main class="app-shell">
     <header class="app-header">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">✦</span><div><p class="eyebrow">INSTANT LLM</p><h1>模板工作台</h1></div></div>
-      <button v-if="view === 'templates'" class="primary" @click="openTemplateEditor()">新建模板</button>
-      <button v-else-if="view === 'apis'" class="primary" @click="openApiEditor()">新建 API</button>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <div><p class="eyebrow">INSTANT LLM</p><h1>工作台</h1></div>
+        <span class="workspace-status">本机运行</span>
+      </div>
+      <div class="header-actions">
+        <button v-if="view === 'templates'" class="primary" @click="openTemplateEditor()">＋ 新建模板</button>
+        <button v-else-if="view === 'apis'" class="primary" @click="openApiEditor()">＋ 新建 API</button>
+      </div>
     </header>
 
     <nav class="tab-bar" aria-label="主导航">
-      <button :class="{ active: view === 'templates' }" @click="setView('templates')">模板 <span>{{ templateCountLabel }}</span></button>
-      <button :class="{ active: view === 'apis' }" @click="setView('apis')">API <span>{{ apiCountLabel }}</span></button>
-      <button :class="{ active: view === 'history' }" @click="setView('history')">最近会话 <span>{{ historyCountLabel }}</span></button>
+      <button :class="{ active: view === 'templates' }" @click="setView('templates')"><span class="nav-icon" aria-hidden="true">◇</span><span class="nav-label">模板</span><span class="nav-count">{{ templateCountLabel }}</span></button>
+      <button :class="{ active: view === 'apis' }" @click="setView('apis')"><span class="nav-icon" aria-hidden="true">⌁</span><span class="nav-label">API</span><span class="nav-count">{{ apiCountLabel }}</span></button>
+      <button :class="{ active: view === 'history' }" @click="setView('history')"><span class="nav-icon" aria-hidden="true">↺</span><span class="nav-label">最近会话</span><span class="nav-count">{{ historyCountLabel }}</span></button>
     </nav>
 
     <Transition name="toast">
@@ -1196,7 +1202,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else-if="view === 'apis'" class="panel">
-      <div class="section-heading"><div><h2>API 连接</h2><p>连接信息可被多个模板复用；密钥独立加密保存于本机。</p></div><button class="primary" @click="openApiEditor()">新建 API</button></div>
+      <div class="section-heading"><div><h2>API 连接</h2><p>连接信息可被多个模板复用；密钥独立加密保存于本机。</p></div></div>
       <p v-if="!hasSecureStorage" class="inline-alert warning">当前环境不支持系统加密存储。新密钥不会写入 localStorage；请在支持安全存储的 uTools 中保存。</p>
       <p v-if="pendingLegacySecrets.length" class="inline-alert warning">有 {{ pendingLegacySecrets.length }} 个旧密钥尚未迁移。原配置已保留，待安全存储可用后会自动迁移。</p>
       <div v-if="!apis.length" class="empty-state"><h2>还没有 API 连接</h2><p>支持 OpenAI-compatible 服务，以及无需密钥的 Ollama / LM Studio 本地服务。</p><button class="primary" @click="openApiEditor()">连接第一个模型</button></div>

@@ -47,3 +47,17 @@ test('small-window rules remove the old body width floor and stack dense control
   assert.ok(smallWindow, 'missing 640px responsive breakpoint')
   assert.match(smallWindow[1], /\.trial-panel, \.field-row, \.filter-controls \{ grid-template-columns: 1fr;/)
 })
+
+test('main workspace reuses the floating-window colors without drawing a host-window frame', () => {
+  const root = tokenBlock(/:root\s*\{([\s\S]*?)\n\}/)
+  assert.equal(token(root, '--surface'), '#191919')
+  assert.equal(token(root, '--border-strong'), '#515151')
+  assert.equal(token(root, '--accent'), '#4b9cff')
+  const appShell = css.match(/\.app-shell\s*\{([^}]*)\}/)
+  assert.ok(appShell, 'missing app shell')
+  assert.match(appShell[1], /width:\s*100%/)
+  assert.match(appShell[1], /min-height:\s*100vh/)
+  assert.doesNotMatch(appShell[1], /border(?:-radius)?:/)
+  assert.match(css, /\.app-header\s*\{[\s\S]*?border-bottom:\s*1px solid var\(--border\)/)
+  assert.match(css, /\.tab-bar\s*\{[\s\S]*?border-bottom:\s*1px solid var\(--border\)/)
+})
