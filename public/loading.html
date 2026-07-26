@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Instant LLM 正在生成</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: transparent;
+      }
+      body {
+        position: relative;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      .orbit-shell {
+        position: absolute;
+        top: 8px;
+        left: 32px;
+        width: 32px;
+        height: 32px;
+        overflow: visible;
+        border-radius: 50%;
+        box-shadow:
+          0 0 0 .5px rgba(214, 224, 255, .16),
+          0 4px 10px rgba(0, 0, 0, .46);
+        backface-visibility: hidden;
+        transform: translateZ(0);
+        -webkit-app-region: drag;
+      }
+      .orbit-shell::after {
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        border: 1px solid #515151;
+        border-radius: inherit;
+        content: "";
+        pointer-events: none;
+      }
+      math-orbit-loader {
+        display: block;
+      }
+      #thinking-count {
+        position: absolute;
+        top: 48px;
+        left: 50%;
+        min-width: 68px;
+        height: 22px;
+        padding: 0 8px;
+        border: 1px solid #515151;
+        border-radius: 999px;
+        color: #b8b8b8;
+        background: #000;
+        box-shadow:
+          0 0 0 .5px rgba(214, 224, 255, .12),
+          0 4px 10px rgba(0, 0, 0, .4);
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        line-height: 20px;
+        text-align: center;
+        white-space: nowrap;
+        transform: translateX(-50%);
+        -webkit-app-region: drag;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="orbit-shell">
+      <math-orbit-loader size="32" points="32" duration="6000" aria-label="正在等待模型返回"></math-orbit-loader>
+    </div>
+    <div id="thinking-count" role="status" aria-live="polite">Thinking</div>
+    <script type="module" src="./math-orbit-loader.js"></script>
+  </body>
+</html>

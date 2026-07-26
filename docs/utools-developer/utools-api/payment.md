@@ -1,0 +1,84 @@
+# 用户付费
+
+> 来源：https://www.u-tools.cn/docs/developer/utools-api/payment.html
+> 抓取日期：2026-07-26
+
+用户付费utools.isPurchasedUser()是否付费用户
+
+类型定义ts
+function isPurchasedUser(): boolean | string
+返回 false 非付费用户，返回 true 永久授权用户(付费买断)，返回 "yyyy-mm-dd hh:mm:ss" 日期字符串表示授权用户到期时间
+示例代码js
+utools.onPluginEnter(({ type, code, payload }) => {
+  const purchasedUser = utools.isPurchasedUser();
+  if (purchasedUser) {
+    // 已付费的合法用户，可使用插件应用完整功能
+    // purchasedUser === true 永久授权(付费买断)
+    // purchasedUser === "yyyy-mm-dd hh:mm:ss", 授权到期时间
+  } else {
+    // 打开付费
+    utools.openPurchase({ goodsId: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, () => {
+      console.log("付费成功");
+    });
+  }
+});
+utools.openPurchase(options, callback)打开付费 (适用软件付费模式)
+
+软件付费
+
+软件付费指的是，用户按天数购买授权，在授权生效期内，可以使用对应的插件应用功能
+
+付费模式
+
+插件应用基础功能免费，高级功能付费使用（推荐）
+插件应用完全收费
+类型定义ts
+function openPurchase(options: OpenPurchaseOptions, callback?: () => void): void
+OpenPurchaseOptions 类型定义
+options 付费参数
+callback 付费成功执行的回调函数
+示例代码js
+utools.onPluginEnter(({ type, code, payload }) => {
+  const purchasedUser = utools.isPurchasedUser();
+  if (purchasedUser) {
+    // 已付费的合法用户，可使用插件应用完整功能
+    // purchasedUser === true 永久授权(付费买断)
+    // purchasedUser === "yyyy-mm-dd hh:mm:ss", 授权到期时间
+  } else {
+    // 打开付费
+    utools.openPurchase({ goodsId: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, () => {
+      console.log("付费成功");
+    });
+  }
+});
+utools.openPayment(options, callback)打开支付 (适用服务付费模式)
+
+服务付费
+
+服务付费指的是，用户按使用量购买应用服务，在购买后，可以在固定的次数或者数量下，使用应用服务。
+
+付费模式
+
+服务 API 按次/按量购买。
+售卖虚拟商品。
+类型定义ts
+function openPayment(options: OpenPaymentOptions, callback?: () => void): void
+OpenPaymentOptions 类型定义
+options 支付参数
+callback 支付成功执行的回调函数
+示例代码js
+// 1. 配置好服务端支付通知地址
+// 2. 打开支付
+utools.openPayment({ goodsId: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, () => {
+  console.log("支付成功");
+  // 重新从服务器获取已购买商品量
+});
+utools.fetchUserPayments()获取用户支付记录
+
+类型定义ts
+function fetchUserPayments(): Promise<Payment[]>
+Payment 类型定义
+示例代码js
+utools.fetchUserPayments().then((payments) => {
+  console.log(payments);
+});

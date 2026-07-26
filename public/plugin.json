@@ -1,0 +1,18 @@
+{
+  "main": "index.html",
+  "preload": "preload/services.js",
+  "logo": "logo.png",
+  "development": {
+    "main": "http://localhost:5173"
+  },
+  "features": [
+    {
+      "code": "instant-llm",
+      "explain": "配置 LLM 与管理选中文本处理模板",
+      "cmds": [
+        "Instant LLM",
+        "LLM 模板"
+      ]
+    }
+  ]
+}
