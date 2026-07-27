@@ -4,9 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Instant LLM</title>
+    <script>
+      (function () {
+        const value = new URLSearchParams(location.search).get('theme')
+        document.documentElement.dataset.theme = value === 'light' || value === 'system' ? value : 'dark'
+      })()
+    </script>
     <style>
       :root {
         color: #e7e7e7;
+        color-scheme: dark;
         font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         --window-bg: #191919;
         --window-border: #515151;
@@ -16,6 +23,131 @@
         --text-secondary: #b8b8b8;
         --text-muted: #888888;
         --accent: #4b9cff;
+        --status-text: #99c8ff;
+        --status-bg: rgba(42, 119, 210, .22);
+        --status-success-text: #a9ddbc;
+        --status-success-bg: rgba(57, 139, 89, .2);
+        --status-error-text: #f1aaa4;
+        --status-error-bg: rgba(171, 65, 59, .2);
+        --blockquote-border: #666666;
+        --blockquote-text: #c5c5c5;
+        --rule: #3b3b3b;
+        --inline-code-text: #dddddd;
+        --inline-code-bg: #2b2b2b;
+        --pre-border: #3b3b3b;
+        --pre-bg: #111111;
+        --pre-text: #e5e5e5;
+        --link: #8fc3ff;
+        --thinking-border: #3b3b3b;
+        --thinking-bg: #222222;
+        --thinking-title: #c5c5c5;
+        --thinking-text: #aaaaaa;
+        --error-border: #764743;
+        --error-text: #f1b7b2;
+        --error-bg: #352120;
+        --toolbar-bg: rgba(25, 25, 25, .98);
+        --hover-text: #ffffff;
+        --tool-symbol: #8d8d8d;
+        --settings-text: #a5a5a5;
+        --stop-text: #dfaaa6;
+        --jump-border: #3f3f3f;
+        --jump-bg: #242424;
+        --copy-text: #9ed4b2;
+        --copy-bg: #233128;
+        --scrollbar: #565656;
+        --resize-grip: #8a8a8a;
+      }
+      :root[data-theme="light"] {
+        color: #4a4947;
+        color-scheme: light;
+        --window-bg: #fbfbfa;
+        --window-border: #c9c8c6;
+        --divider: #e6e4e1;
+        --surface-hover: #f0efed;
+        --text: #4a4947;
+        --text-secondary: #66635f;
+        --text-muted: #918e8a;
+        --accent: #2383df;
+        --status-text: #256da9;
+        --status-bg: rgba(35, 131, 223, .12);
+        --status-success-text: #3f7653;
+        --status-success-bg: #e9f3ec;
+        --status-error-text: #a64b44;
+        --status-error-bg: #f8e9e7;
+        --blockquote-border: #b9b6b2;
+        --blockquote-text: #6f6c68;
+        --rule: #dfddd9;
+        --inline-code-text: #4b4946;
+        --inline-code-bg: #efeeeb;
+        --pre-border: #dcd9d5;
+        --pre-bg: #f4f3f1;
+        --pre-text: #3f3d3a;
+        --link: #176fb9;
+        --thinking-border: #ddd9d5;
+        --thinking-bg: #f5f4f2;
+        --thinking-title: #625f5b;
+        --thinking-text: #77736f;
+        --error-border: #dfaaa5;
+        --error-text: #9d433d;
+        --error-bg: #fbedeb;
+        --toolbar-bg: rgba(251, 251, 250, .98);
+        --hover-text: #3e3c39;
+        --tool-symbol: #96928e;
+        --settings-text: #77736f;
+        --stop-text: #ad514a;
+        --jump-border: #d5d2ce;
+        --jump-bg: #f3f2f0;
+        --copy-text: #3e7953;
+        --copy-bg: #e7f2ea;
+        --scrollbar: #b6b2ad;
+        --resize-grip: #9d9994;
+      }
+      @media (prefers-color-scheme: light) {
+        :root[data-theme="system"] {
+          color: #4a4947;
+          color-scheme: light;
+          --window-bg: #fbfbfa;
+          --window-border: #c9c8c6;
+          --divider: #e6e4e1;
+          --surface-hover: #f0efed;
+          --text: #4a4947;
+          --text-secondary: #66635f;
+          --text-muted: #918e8a;
+          --accent: #2383df;
+          --status-text: #256da9;
+          --status-bg: rgba(35, 131, 223, .12);
+          --status-success-text: #3f7653;
+          --status-success-bg: #e9f3ec;
+          --status-error-text: #a64b44;
+          --status-error-bg: #f8e9e7;
+          --blockquote-border: #b9b6b2;
+          --blockquote-text: #6f6c68;
+          --rule: #dfddd9;
+          --inline-code-text: #4b4946;
+          --inline-code-bg: #efeeeb;
+          --pre-border: #dcd9d5;
+          --pre-bg: #f4f3f1;
+          --pre-text: #3f3d3a;
+          --link: #176fb9;
+          --thinking-border: #ddd9d5;
+          --thinking-bg: #f5f4f2;
+          --thinking-title: #625f5b;
+          --thinking-text: #77736f;
+          --error-border: #dfaaa5;
+          --error-text: #9d433d;
+          --error-bg: #fbedeb;
+          --toolbar-bg: rgba(251, 251, 250, .98);
+          --hover-text: #3e3c39;
+          --tool-symbol: #96928e;
+          --settings-text: #77736f;
+          --stop-text: #ad514a;
+          --jump-border: #d5d2ce;
+          --jump-bg: #f3f2f0;
+          --copy-text: #3e7953;
+          --copy-bg: #e7f2ea;
+          --scrollbar: #b6b2ad;
+          --resize-grip: #9d9994;
+        }
       }
       * { box-sizing: border-box; }
       html, body {
@@ -69,13 +201,13 @@
       #status {
         padding: 2px 7px;
         border-radius: 999px;
-        color: #99c8ff;
-        background: rgba(42, 119, 210, .22);
+        color: var(--status-text);
+        background: var(--status-bg);
         font-size: 11px;
         white-space: nowrap;
       }
-      #status[data-state="completed"] { color: #a9ddbc; background: rgba(57, 139, 89, .2); }
-      #status[data-state="failed"], #status[data-state="cancelled"] { color: #f1aaa4; background: rgba(171, 65, 59, .2); }
+      #status[data-state="completed"] { color: var(--status-success-text); background: var(--status-success-bg); }
+      #status[data-state="failed"], #status[data-state="cancelled"] { color: var(--status-error-text); background: var(--status-error-bg); }
       #content {
         flex: 1;
         overflow: auto;
@@ -92,17 +224,17 @@
       #answer h3, #answer h4 { font-size: 1.08em; }
       #answer p { margin: 0 0 .85em; }
       #answer ul, #answer ol { margin: 0 0 .85em; padding-left: 1.5em; }
-      #answer blockquote { margin: 0 0 .85em; padding-left: .8em; border-left: 3px solid #666666; color: #c5c5c5; }
-      #answer hr { margin: 1.1em 0; border: 0; border-top: 1px solid #3b3b3b; }
-      #answer code { padding: .12em .32em; border-radius: 4px; color: #dddddd; background: #2b2b2b; font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
-      #answer pre { margin: 0 0 .85em; padding: 11px; overflow: auto; border: 1px solid #3b3b3b; border-radius: 8px; background: #111111; }
-      #answer pre code { padding: 0; color: #e5e5e5; background: transparent; }
-      #answer a { color: #8fc3ff; text-decoration: underline; }
-      #thinking { margin: 0 0 14px; border: 1px solid #3b3b3b; border-radius: 10px; background: #222222; }
+      #answer blockquote { margin: 0 0 .85em; padding-left: .8em; border-left: 3px solid var(--blockquote-border); color: var(--blockquote-text); }
+      #answer hr { margin: 1.1em 0; border: 0; border-top: 1px solid var(--rule); }
+      #answer code { padding: .12em .32em; border-radius: 4px; color: var(--inline-code-text); background: var(--inline-code-bg); font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+      #answer pre { margin: 0 0 .85em; padding: 11px; overflow: auto; border: 1px solid var(--pre-border); border-radius: 8px; background: var(--pre-bg); }
+      #answer pre code { padding: 0; color: var(--pre-text); background: transparent; }
+      #answer a { color: var(--link); text-decoration: underline; }
+      #thinking { margin: 0 0 14px; border: 1px solid var(--thinking-border); border-radius: 10px; background: var(--thinking-bg); }
       #thinking[hidden], #error[hidden] { display: none; }
-      #thinking summary { padding: 8px 10px; color: #c5c5c5; cursor: pointer; font-size: 12px; font-weight: 700; }
-      #thinking-content { padding: 0 10px 10px; color: #aaaaaa; white-space: pre-wrap; font-size: 12px; line-height: 1.55; }
-      #error { margin: 12px 0 0; padding: 9px 10px; border: 1px solid #764743; border-radius: 9px; color: #f1b7b2; background: #352120; font-size: 12px; }
+      #thinking summary { padding: 8px 10px; color: var(--thinking-title); cursor: pointer; font-size: 12px; font-weight: 700; }
+      #thinking-content { padding: 0 10px 10px; color: var(--thinking-text); white-space: pre-wrap; font-size: 12px; line-height: 1.55; }
+      #error { margin: 12px 0 0; padding: 9px 10px; border: 1px solid var(--error-border); border-radius: 9px; color: var(--error-text); background: var(--error-bg); font-size: 12px; }
       .toolbar {
         position: absolute;
         z-index: 3;
@@ -116,7 +248,7 @@
         padding: 8px 11px 8px 14px;
         overflow-x: auto;
         border-top: 1px solid var(--divider);
-        background: rgba(25, 25, 25, .98);
+        background: var(--toolbar-bg);
         -webkit-app-region: drag;
         scrollbar-width: none;
       }
@@ -131,7 +263,7 @@
         cursor: pointer;
         -webkit-app-region: no-drag;
       }
-      button:hover { color: #ffffff; background: var(--surface-hover); }
+      button:hover { color: var(--hover-text); background: var(--surface-hover); }
       button:active { transform: scale(.97); }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       .tool {
@@ -144,7 +276,7 @@
         font-weight: 650;
         white-space: nowrap;
       }
-      .tool-symbol { color: #8d8d8d; font-size: 13px; line-height: 1; }
+      .tool-symbol { color: var(--tool-symbol); font-size: 13px; line-height: 1; }
       .icon-button {
         position: absolute;
         z-index: 4;
@@ -157,7 +289,7 @@
         place-items: center;
       }
       .icon-button svg, .settings svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-      .settings { display: grid; flex: 0 0 auto; width: 34px; height: 34px; margin-left: 2px; padding: 0; place-items: center; color: #a5a5a5; }
+      .settings { display: grid; flex: 0 0 auto; width: 34px; height: 34px; margin-left: 2px; padding: 0; place-items: center; color: var(--settings-text); }
       .resize-grip {
         position: absolute;
         z-index: 5;
@@ -168,11 +300,11 @@
         pointer-events: none;
         opacity: .5;
         background:
-          linear-gradient(135deg, transparent 0 54%, #8a8a8a 55% 61%, transparent 62%),
-          linear-gradient(135deg, transparent 0 72%, #8a8a8a 73% 79%, transparent 80%);
+          linear-gradient(135deg, transparent 0 54%, var(--resize-grip) 55% 61%, transparent 62%),
+          linear-gradient(135deg, transparent 0 72%, var(--resize-grip) 73% 79%, transparent 80%);
         -webkit-app-region: no-drag;
       }
-      .stop { color: #dfaaa6; }
+      .stop { color: var(--stop-text); }
       .retry, .copy { display: none; }
       .toolbar[data-state="completed"] .retry,
       .toolbar[data-state="failed"] .retry,
@@ -183,12 +315,12 @@
       .toolbar[data-state="completed"] .stop,
       .toolbar[data-state="failed"] .stop,
       .toolbar[data-state="cancelled"] .stop { display: none; }
-      #jump { position: absolute; right: 14px; bottom: 70px; display: none; padding: 6px 9px; border: 1px solid #3f3f3f; font-size: 11px; background: #242424; }
+      #jump { position: absolute; right: 14px; bottom: 70px; display: none; padding: 6px 9px; border: 1px solid var(--jump-border); font-size: 11px; background: var(--jump-bg); }
       #jump.visible { display: block; }
-      .copy[data-copied="true"] { color: #9ed4b2; background: #233128; }
+      .copy[data-copied="true"] { color: var(--copy-text); background: var(--copy-bg); }
       ::-webkit-scrollbar { width: 7px; }
       ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { border: 2px solid var(--window-bg); border-radius: 6px; background: #565656; }
+      ::-webkit-scrollbar-thumb { border: 2px solid var(--window-bg); border-radius: 6px; background: var(--scrollbar); }
       @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
       @media (max-width: 390px) {
         #content { padding-right: 16px; padding-left: 16px; }

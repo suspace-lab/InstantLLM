@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import AppSelect from './components/AppSelect.vue'
 import { headersSecretId, migrateApiCredentials, prepareApiPersistence } from './domain/secure-api-state'
 
 type AuthMode = 'bearer' | 'optional' | 'none'
@@ -59,7 +60,9 @@ type Notice = {
   action?: () => void
 }
 type TestState = { kind: 'idle' | 'loading' | 'success' | 'error'; message: string }
-type HistoryPreferences = { enabled: boolean; retention: 'off' | '7' | '30' | '100' }
+type HistoryPreferences = { retention: 'off' | '7' | '30' | '100' }
+type LegacyHistoryPreferences = Partial<HistoryPreferences> & { enabled?: boolean }
+type FloatingTheme = 'dark' | 'light' | 'system'
 type Confirmation = { title: string; message: string; confirmLabel: string; danger?: boolean; action: () => void }
 type ApiMigration = { source: ApiConfig; replacementId: string }
 
@@ -97,18 +100,36 @@ const STORAGE_CONFIG = 'instant-llm/api-config'
 const STORAGE_TEMPLATES = 'instant-llm/templates'
 const STORAGE_HISTORY = 'instant-llm/conversation-history'
 const STORAGE_PREFERENCES = 'instant-llm/history-preferences'
+const STORAGE_FLOATING_THEME = 'instant-llm/floating-theme'
 const STORAGE_SCHEMA = 'instant-llm/schema-version'
 const FEATURE_PREFIX = 'instant-llm-template-'
 const NEW_API = '__new_api__'
 const SCHEMA_VERSION = 2
 const REASONING_EFFORT_OPTIONS = ['none', 'minimal', 'low', 'medium', 'high']
+const PROVIDER_SELECT_OPTIONS = [
+  { value: '', label: '自定义 / 其他兼容服务' },
+  ...PROVIDER_PRESETS.map(preset => ({ value: preset.id, label: preset.name }))
+]
+const RETENTION_SELECT_OPTIONS = [
+  { value: '7', label: '最近 7 天' },
+  { value: '30', label: '最近 30 天' },
+  { value: '100', label: '最近 100 条' },
+  { value: 'off', label: '不保留' }
+]
+const REASONING_EFFORT_SELECT_OPTIONS = [
+  { value: '', label: '使用服务商默认值' },
+  ...REASONING_EFFORT_OPTIONS.map(value => ({ value, label: value })),
+  { value: 'custom', label: 'custom' }
+]
 
 const rawTemplates = load<LegacyTemplate[]>(STORAGE_TEMPLATES, [])
 const storedApis = load<Partial<ApiConfig>[]>(STORAGE_APIS, [])
 const legacyConfig = load<Partial<ApiConfig> | null>(STORAGE_CONFIG, null)
 const apis = ref<ApiConfig[]>(normalizeApis(storedApis, rawTemplates, legacyConfig))
 const templates = ref<PromptTemplate[]>(normalizeTemplates(rawTemplates, apis.value))
-const preferences = ref<HistoryPreferences>(normalizePreferences(load<Partial<HistoryPreferences>>(STORAGE_PREFERENCES, {})))
+const preferences = ref<HistoryPreferences>(normalizePreferences(load<LegacyHistoryPreferences>(STORAGE_PREFERENCES, {})))
+const floatingTheme = ref<FloatingTheme>(readFloatingThemePreference())
+applyAppTheme(floatingTheme.value)
 const history = ref<ConversationRecord[]>(pruneHistory(normalizeHistory(load<unknown[]>(STORAGE_HISTORY, []))))
 const view = ref<'apis' | 'templates' | 'history'>('templates')
 const editingApi = ref<ApiConfig | null>(null)
@@ -116,6 +137,11 @@ const editingTemplate = ref<PromptTemplate | null>(null)
 const inlineApi = ref<ApiConfig | null>(null)
 const selectedText = ref('')
 const trialText = ref('')
+const templateTrialText = ref('')
+const templateTrialError = ref('')
+const templateTrialResult = ref('')
+const templateTrialThinking = ref('')
+const templateTrialState = ref<TestState>({ kind: 'idle', message: '' })
 const showTrialInput = ref(false)
 const templateQuery = ref('')
 const templateProviderFilter = ref('')
@@ -125,6 +151,7 @@ const historyTemplateFilter = ref('')
 const openMenu = ref('')
 const notice = ref<Notice | null>(null)
 const isRunningTemplateId = ref('')
+const isRunningTemplateTrial = ref(false)
 const apiErrors = ref<Record<string, string>>({})
 const templateErrors = ref<Record<string, string>>({})
 const inlineApiErrors = ref<Record<string, string>>({})
@@ -161,6 +188,29 @@ const historyTemplateOptions = computed(() => {
   history.value.forEach(record => names.set(record.templateId || record.templateName, record.templateName))
   return [...names.entries()].map(([id, name]) => ({ id, name }))
 })
+const templateProviderSelectOptions = computed(() => [
+  { value: '', label: '全部服务商' },
+  ...templateProviderOptions.value.map(providerId => ({ value: providerId, label: providerFor({ providerId }).name }))
+])
+const templateModelSelectOptions = computed(() => [
+  { value: '', label: '全部模型' },
+  ...templateModelOptions.value.map(model => ({ value: model, label: model }))
+])
+const historyTemplateSelectOptions = computed(() => [
+  { value: '', label: '全部模板' },
+  ...historyTemplateOptions.value.map(template => ({ value: template.id, label: template.name }))
+])
+const templateApiSelectOptions = computed(() => [
+  { value: '', label: '请选择 API' },
+  ...apis.value.map(api => ({ value: api.id, label: `${apiLabel(api)} · ${api.baseUrl}` })),
+  { value: NEW_API, label: '＋ 在此新建 API 接入' }
+])
+const migrationApiSelectOptions = computed(() => [
+  { value: '', label: '请选择 API' },
+  ...apis.value
+    .filter(api => api.id !== apiMigration.value?.source.id)
+    .map(api => ({ value: api.id, label: `${apiLabel(api)} · ${providerFor(api).name}` }))
+])
 const filteredTemplates = computed(() => {
   const query = templateQuery.value.trim().toLocaleLowerCase()
   return templates.value.filter(template => {
@@ -265,16 +315,55 @@ function normalizeHistory(items: unknown[]) {
   }))
 }
 
-function normalizePreferences(value: Partial<HistoryPreferences>): HistoryPreferences {
+function normalizePreferences(value: LegacyHistoryPreferences): HistoryPreferences {
+  const retention = value.retention === 'off' || value.retention === '7' || value.retention === '30' || value.retention === '100' ? value.retention : '100'
   return {
-    enabled: value.enabled !== false,
-    retention: value.retention === 'off' || value.retention === '7' || value.retention === '30' || value.retention === '100' ? value.retention : '100'
+    retention: value.enabled === false ? 'off' : retention
   }
 }
 
+function normalizeFloatingTheme(value: unknown): FloatingTheme {
+  return value === 'light' || value === 'system' ? value : 'dark'
+}
+
+function isFloatingTheme(value: unknown): value is FloatingTheme {
+  return value === 'dark' || value === 'light' || value === 'system'
+}
+
+function readFloatingThemePreference(): FloatingTheme {
+  const legacyValue = normalizeFloatingTheme(load<unknown>(STORAGE_FLOATING_THEME, 'dark'))
+  try {
+    const storedValue = window.services?.getFloatingThemePreference?.()
+    if (isFloatingTheme(storedValue)) return storedValue
+    window.services?.setFloatingThemePreference?.(legacyValue)
+  } catch {
+    // Browser-only development keeps using localStorage.
+  }
+  return legacyValue
+}
+
+function applyAppTheme(theme: FloatingTheme) {
+  document.documentElement.dataset.theme = theme
+}
+
+function updateFloatingTheme() {
+  applyAppTheme(floatingTheme.value)
+  localStorage.setItem(STORAGE_FLOATING_THEME, floatingTheme.value)
+  try {
+    window.services?.setFloatingThemePreference?.(floatingTheme.value)
+  } catch {
+    // Browser-only development keeps using localStorage.
+  }
+}
+
+function selectFloatingTheme(theme: FloatingTheme) {
+  floatingTheme.value = theme
+  updateFloatingTheme()
+}
+
 function pruneHistory(records: ConversationRecord[]) {
-  const { enabled, retention } = preferences?.value || { enabled: true, retention: '100' }
-  if (!enabled || retention === 'off') return []
+  const { retention } = preferences?.value || { retention: '100' }
+  if (retention === 'off') return []
   const days = Number(retention)
   const threshold = retention === '100' ? 0 : Date.now() - days * 86400000
   return records.filter(record => !threshold || new Date(record.createdAt).getTime() >= threshold).slice(0, retention === '100' ? 100 : 100)
@@ -321,6 +410,7 @@ function persist() {
   localStorage.setItem(STORAGE_TEMPLATES, JSON.stringify(templates.value))
   localStorage.setItem(STORAGE_HISTORY, JSON.stringify(pruneHistory(history.value)))
   localStorage.setItem(STORAGE_PREFERENCES, JSON.stringify(preferences.value))
+  updateFloatingTheme()
   syncFeatures()
   return !persisted.pending.length
 }
@@ -467,7 +557,7 @@ function saveApi() {
     focusFirstError(apiErrors.value, 'api-')
     return false
   }
-  const saved = normalizeApi(draft)
+  const saved = normalizeApi({ ...draft, lastTestedAt: '', lastTestError: '' })
   const previousApis = apis.value.map(api => ({ ...api, headers: { ...api.headers } }))
   if (apis.value.some(api => api.id === saved.id)) apis.value = apis.value.map(api => api.id === saved.id ? saved : api)
   else apis.value.push(saved)
@@ -478,7 +568,8 @@ function saveApi() {
     return false
   }
   closeApiEditor()
-  notify('success', 'API 已保存。')
+  notify('info', 'API 已保存，正在测试连接…')
+  void testSavedApi(saved)
   return true
 }
 
@@ -514,7 +605,7 @@ async function testSavedApi(api: ApiConfig) {
     notify('success', result?.message || '“' + apiLabel(api) + '”连接成功。')
   } catch (error) {
     const message = error instanceof Error ? error.message : '连接失败，请检查 API 配置。'
-    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestError: message } : item)
+    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestedAt: '', lastTestError: message } : item)
     persist()
     notify('error', message)
   } finally {
@@ -656,6 +747,11 @@ function openTemplateEditor(template?: PromptTemplate) {
   inlineApi.value = null
   templateErrors.value = {}
   inlineApiErrors.value = {}
+  templateTrialText.value = ''
+  templateTrialError.value = ''
+  templateTrialResult.value = ''
+  templateTrialThinking.value = ''
+  templateTrialState.value = { kind: 'idle', message: '' }
   editorDirty.value = false
   nextTick(() => document.getElementById('template-name')?.focus())
 }
@@ -670,6 +766,11 @@ function closeTemplateEditor() {
   inlineApi.value = null
   templateErrors.value = {}
   inlineApiErrors.value = {}
+  templateTrialText.value = ''
+  templateTrialError.value = ''
+  templateTrialResult.value = ''
+  templateTrialThinking.value = ''
+  templateTrialState.value = { kind: 'idle', message: '' }
   editorDirty.value = false
   nextTick(() => lastFocusedElement.value?.focus?.())
 }
@@ -678,6 +779,13 @@ function resetInferenceParams() {
   if (!editingTemplate.value) return
   editingTemplate.value.inference = {}
   reasoningEffortCustom.value = false
+}
+
+function clearTemplateTrialOutput() {
+  templateTrialError.value = ''
+  templateTrialResult.value = ''
+  templateTrialThinking.value = ''
+  templateTrialState.value = { kind: 'idle', message: '' }
 }
 
 function cleanInferenceParams(inference: InferenceParams): InferenceParams {
@@ -717,7 +825,7 @@ function validateTemplate(draft: PromptTemplate) {
   return errors
 }
 
-function saveTemplate(andRun = false) {
+function saveTemplate() {
   const draft = editingTemplate.value
   if (!draft) return false
   templateErrors.value = validateTemplate(draft)
@@ -758,7 +866,6 @@ function saveTemplate(andRun = false) {
   persist()
   closeTemplateEditor()
   notify('success', '模板已保存，并已注册到超级面板。')
-  if (andRun) runTemplate(saved)
   return true
 }
 
@@ -821,7 +928,7 @@ function inferenceSummary(template: PromptTemplate) {
 }
 
 function saveConversation(template: PromptTemplate, api: ApiConfig, userContent: string, result: { content?: string; thinking?: string }) {
-  if (!preferences.value.enabled || preferences.value.retention === 'off' || !result.content?.trim()) return
+  if (preferences.value.retention === 'off' || !result.content?.trim()) return
   history.value = pruneHistory([{
     id: createId(),
     createdAt: new Date().toISOString(),
@@ -931,6 +1038,73 @@ function isFeatureRegistered(template: PromptTemplate) {
   return Boolean(window.utools.getFeatures([FEATURE_PREFIX + template.id])?.some((feature: { code: string }) => feature.code === FEATURE_PREFIX + template.id))
 }
 
+async function runTemplateTrial() {
+  const draft = editingTemplate.value
+  if (!draft || isRunningTemplateTrial.value) return
+
+  templateTrialError.value = ''
+  templateErrors.value = validateTemplate(draft)
+  let api: ApiConfig | undefined
+
+  if (draft.apiId === NEW_API) {
+    if (inlineApi.value) trimBaseUrl(inlineApi.value)
+    inlineApiErrors.value = inlineApi.value ? validateApi(inlineApi.value) : { baseUrl: '请完成新 API 配置。' }
+    if (Object.keys(inlineApiErrors.value).length) templateErrors.value.apiId = '请完成新 API 的连接信息。'
+    else if (inlineApi.value) api = normalizeApi(inlineApi.value)
+  } else {
+    api = getApi(draft.apiId)
+    if (api && Object.keys(validateApi(api)).length) templateErrors.value.apiId = '所选 API 尚未完成配置。'
+  }
+
+  if (Object.keys(templateErrors.value).length) {
+    focusFirstError(templateErrors.value, 'template-')
+    return
+  }
+
+  const text = templateTrialText.value.trim()
+  if (!text) {
+    templateTrialError.value = '请输入要试跑的文本。'
+    nextTick(() => document.getElementById('template-trial-text')?.focus())
+    return
+  }
+  if (!api) return
+
+  const trialTemplate: PromptTemplate = {
+    ...draft,
+    name: draft.name.trim(),
+    systemPrompt: draft.systemPrompt.trim(),
+    inference: cleanInferenceParams(draft.inference)
+  }
+  templateTrialResult.value = ''
+  templateTrialThinking.value = ''
+  templateTrialState.value = { kind: 'loading', message: '正在连接模型…' }
+  isRunningTemplateTrial.value = true
+  try {
+    const request = window.services?.streamInline?.(api, trialTemplate.systemPrompt, text, trialTemplate.inference, {
+      onFirstByte() {
+        templateTrialState.value = { kind: 'loading', message: '正在生成…' }
+      },
+      onThinkingChunk(content: string) {
+        templateTrialThinking.value += content
+      },
+      onChunk(content: string) {
+        templateTrialResult.value += content
+      }
+    })
+    if (!request) throw new Error('当前版本不支持页内试跑，请更新插件后重试。')
+    const result = await request
+    templateTrialResult.value = result.content || templateTrialResult.value
+    templateTrialThinking.value = result.thinking || templateTrialThinking.value
+    templateTrialState.value = { kind: 'success', message: '试跑完成' }
+    saveConversation(trialTemplate, api, text, result)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '请求失败，请检查 API 配置。'
+    templateTrialState.value = { kind: 'error', message }
+  } finally {
+    isRunningTemplateTrial.value = false
+  }
+}
+
 async function runTemplate(template: PromptTemplate, text = activeText.value) {
   if (!text.trim()) {
     showTrialInput.value = true
@@ -946,7 +1120,7 @@ async function runTemplate(template: PromptTemplate, text = activeText.value) {
   }
   isRunningTemplateId.value = template.id
   try {
-    const request = window.services?.streamToFloating?.(api, template.systemPrompt, text, template.name, template.inference)
+    const request = window.services?.streamToFloating?.(api, template.systemPrompt, text, template.name, template.inference, floatingTheme.value)
     if (!request) throw new Error('当前浏览器预览不支持真实请求；请在 uTools 中运行插件。')
     window.utools?.hideMainWindow?.()
     const result = await request
@@ -1004,7 +1178,7 @@ function handleEditorKeydown(event: KeyboardEvent, kind: 'api' | 'template') {
   }
   if (kind === 'template' && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
     event.preventDefault()
-    saveTemplate(true)
+    runTemplateTrial()
     return
   }
   if (event.key !== 'Tab') return
@@ -1128,6 +1302,16 @@ onBeforeUnmount(() => {
         <span class="workspace-status">本机运行</span>
       </div>
       <div class="header-actions">
+        <div class="appearance-switch" :data-theme="floatingTheme" role="group" aria-label="界面外观">
+          <span class="appearance-indicator" aria-hidden="true"></span>
+          <button class="appearance-option" :class="{ active: floatingTheme === 'light' }" type="button" aria-label="浅色" title="浅色" :aria-pressed="floatingTheme === 'light'" @click="selectFloatingTheme('light')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></svg>
+          </button>
+          <button class="appearance-option" :class="{ active: floatingTheme === 'dark' }" type="button" aria-label="深色" title="深色" :aria-pressed="floatingTheme === 'dark'" @click="selectFloatingTheme('dark')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.2A8.6 8.6 0 0 1 8.8 3.8 8.7 8.7 0 1 0 20.2 15.2Z"/></svg>
+          </button>
+          <button class="appearance-option appearance-auto" :class="{ active: floatingTheme === 'system' }" type="button" aria-label="跟随系统" title="跟随系统" :aria-pressed="floatingTheme === 'system'" @click="selectFloatingTheme('system')">A</button>
+        </div>
         <button v-if="view === 'templates'" class="primary" @click="openTemplateEditor()">＋ 新建模板</button>
         <button v-else-if="view === 'apis'" class="primary" @click="openApiEditor()">＋ 新建 API</button>
       </div>
@@ -1157,11 +1341,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <details v-if="selectedText" class="selected-preview" open>
-        <summary>当前选中文本 <span>{{ selectedText.length }} 字</span></summary>
-        <p>{{ selectedText }}</p>
-      </details>
-
       <section v-if="showTrialInput || (!selectedText && templates.length)" class="trial-panel">
         <div><strong>试跑文本</strong><p>粘贴一段内容，选择任意模板即可在插件内完成真实调用。</p></div>
         <textarea id="trial-text" v-model="trialText" rows="3" placeholder="在此粘贴要处理的文本…" />
@@ -1169,8 +1348,8 @@ onBeforeUnmount(() => {
 
       <div v-if="templates.length > 4" class="filter-row filter-controls">
         <input v-model="templateQuery" type="search" placeholder="搜索模板、提示词或模型" aria-label="搜索模板" />
-        <select v-model="templateProviderFilter" aria-label="按服务商筛选模板"><option value="">全部服务商</option><option v-for="providerId in templateProviderOptions" :key="providerId" :value="providerId">{{ providerFor({ providerId }).name }}</option></select>
-        <select v-model="templateModelFilter" aria-label="按模型筛选模板"><option value="">全部模型</option><option v-for="model in templateModelOptions" :key="model" :value="model">{{ model }}</option></select>
+        <AppSelect v-model="templateProviderFilter" :options="templateProviderSelectOptions" aria-label="按服务商筛选模板" />
+        <AppSelect v-model="templateModelFilter" :options="templateModelSelectOptions" aria-label="按模型筛选模板" />
       </div>
 
       <div v-if="!templates.length" class="empty-state onboarding">
@@ -1202,23 +1381,22 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else-if="view === 'apis'" class="panel">
-      <div class="section-heading"><div><h2>API 连接</h2><p>连接信息可被多个模板复用；密钥独立加密保存于本机。</p></div></div>
+      <div class="section-heading"><div><h2>API 端点</h2><p>连接信息可被多个模板复用；密钥独立加密保存于本机。</p></div></div>
       <p v-if="!hasSecureStorage" class="inline-alert warning">当前环境不支持系统加密存储。新密钥不会写入 localStorage；请在支持安全存储的 uTools 中保存。</p>
       <p v-if="pendingLegacySecrets.length" class="inline-alert warning">有 {{ pendingLegacySecrets.length }} 个旧密钥尚未迁移。原配置已保留，待安全存储可用后会自动迁移。</p>
-      <div v-if="!apis.length" class="empty-state"><h2>还没有 API 连接</h2><p>支持 OpenAI-compatible 服务，以及无需密钥的 Ollama / LM Studio 本地服务。</p><button class="primary" @click="openApiEditor()">连接第一个模型</button></div>
+      <div v-if="!apis.length" class="empty-state"><h2>还没有 API 端点</h2><p>支持 OpenAI-compatible 服务，以及无需密钥的 Ollama / LM Studio 本地服务。</p><button class="primary" @click="openApiEditor()">连接第一个模型</button></div>
       <article v-for="api in apis" :key="api.id" class="resource-card">
         <div class="card-content"><div class="card-title-row"><h3>{{ apiLabel(api) }}</h3><span class="badge success" v-if="api.lastTestedAt">已测试</span><span class="badge warning" v-else-if="api.lastTestError">测试失败</span><span class="badge warning" v-else>未测试</span></div><p>{{ providerFor(api).name }} · {{ api.model }}</p><p class="resource-meta">{{ api.baseUrl }} · 被 {{ apiUsageCount(api.id) }} 个模板使用<span v-if="api.lastTestedAt"> · {{ formatHistoryTime(api.lastTestedAt) }}</span><span v-else-if="api.lastTestError"> · {{ api.lastTestError }}</span></p></div>
-        <div class="card-actions"><button class="primary compact" :disabled="apiTestingIds.includes(api.id)" @click="testSavedApi(api)">{{ apiTestingIds.includes(api.id) ? '测试中…' : '测试连接' }}</button><details class="action-menu" :open="openMenu === 'api-' + api.id" @toggle="openMenu = $event.currentTarget.open ? 'api-' + api.id : ''"><summary :aria-label="apiLabel(api) + ' 更多操作'">···</summary><div class="menu-popover"><button @click="openApiEditor(api)">编辑</button><button @click="copyApi(api)">复制配置</button><button class="danger-text" @click="removeApi(api)">删除</button></div></details></div>
+        <div class="card-actions"><button class="secondary compact" :disabled="apiTestingIds.includes(api.id)" @click="testSavedApi(api)">{{ apiTestingIds.includes(api.id) ? '测试中…' : '测试连接' }}</button><button class="primary compact" @click="openApiEditor(api)">编辑</button><details class="action-menu" :open="openMenu === 'api-' + api.id" @toggle="openMenu = $event.currentTarget.open ? 'api-' + api.id : ''"><summary :aria-label="apiLabel(api) + ' 更多操作'">···</summary><div class="menu-popover"><button @click="copyApi(api)">复制配置</button><button class="danger-text" @click="removeApi(api)">删除</button></div></details></div>
       </article>
     </section>
 
     <section v-else class="panel">
       <div class="section-heading"><div><h2>最近会话</h2><p>会话只保存在当前设备，默认不会出现在导出文件中。</p></div><button v-if="history.length" class="secondary danger-text" @click="clearHistory">清空</button></div>
       <div class="history-settings">
-        <label class="switch-label"><input v-model="preferences.enabled" type="checkbox" @change="updatePreferences" /><span>保存历史</span></label>
-        <label>保留策略<select v-model="preferences.retention" :disabled="!preferences.enabled" @change="updatePreferences"><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="100">最近 100 条</option><option value="off">不保留</option></select></label>
+        <label><span class="history-settings-label">保留策略</span><AppSelect v-model="preferences.retention" :options="RETENTION_SELECT_OPTIONS" aria-label="保留策略" @change="updatePreferences" /></label>
       </div>
-      <div v-if="history.length > 4" class="filter-row filter-controls"><input v-model="historyQuery" type="search" placeholder="搜索会话内容或模板" aria-label="搜索会话" /><select v-model="historyTemplateFilter" aria-label="按模板筛选会话"><option value="">全部模板</option><option v-for="template in historyTemplateOptions" :key="template.id" :value="template.id">{{ template.name }}</option></select></div>
+      <div v-if="history.length > 4" class="filter-row filter-controls"><input v-model="historyQuery" type="search" placeholder="搜索会话内容或模板" aria-label="搜索会话" /><AppSelect v-model="historyTemplateFilter" :options="historyTemplateSelectOptions" aria-label="按模板筛选会话" /></div>
       <div v-if="!history.length" class="empty-state">还没有本地会话记录。运行模板后，可在这里查看、复制或删除记录。</div>
       <div v-else-if="!filteredHistory.length" class="empty-state">没有匹配的会话记录。</div>
       <article v-for="record in filteredHistory" :key="record.id" class="resource-card history-card">
@@ -1233,7 +1411,7 @@ onBeforeUnmount(() => {
       <form class="editor" role="dialog" aria-modal="true" aria-labelledby="api-editor-title" :aria-hidden="confirmation ? 'true' : undefined" @submit.prevent="saveApi()" @input="editorDirty = true" @change="editorDirty = true" @keydown="handleEditorKeydown($event, 'api')">
         <header class="editor-header"><div><h2 id="api-editor-title">{{ apis.some(api => api.id === editingApi?.id) ? '编辑 API' : '连接模型' }}</h2><p>支持 OpenAI Chat Completions 兼容接口。</p></div><button class="icon-button" type="button" aria-label="关闭 API 编辑器" @click="requestCloseEditor('api')">×</button></header>
         <div v-if="Object.keys(apiErrors).length" class="form-summary" role="alert">请修正标记的字段后再继续。</div>
-        <label>服务商<select id="api-provider" v-model="editingApi.providerId" @change="applyProviderPreset(editingApi)"><option value="">自定义 / 其他兼容服务</option><option v-for="preset in PROVIDER_PRESETS" :key="preset.id" :value="preset.id">{{ preset.name }}</option></select></label>
+        <label>服务商<AppSelect id="api-provider" v-model="editingApi.providerId" :options="PROVIDER_SELECT_OPTIONS" aria-label="服务商" @change="applyProviderPreset(editingApi)" /></label>
         <label>API Base URL<input id="api-baseUrl" v-model="editingApi.baseUrl" :aria-invalid="Boolean(apiErrors.baseUrl)" aria-describedby="api-baseUrl-error" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(editingApi)" /></label><p v-if="apiErrors.baseUrl" id="api-baseUrl-error" class="field-error">{{ apiErrors.baseUrl }}</p>
         <label v-if="providerFor(editingApi).authMode !== 'none'">API Key <span v-if="providerFor(editingApi).authMode === 'optional'" class="optional">（可选）</span><div class="secret-input"><input id="api-apiKey" v-model="editingApi.apiKey" :type="showApiKey ? 'text' : 'password'" :aria-invalid="Boolean(apiErrors.apiKey)" aria-describedby="api-apiKey-error" autocomplete="off" placeholder="sk-…" /><button type="button" class="secondary compact" @click="showApiKey = !showApiKey">{{ showApiKey ? '隐藏' : '显示' }}</button></div></label><p v-if="apiErrors.apiKey" id="api-apiKey-error" class="field-error">{{ apiErrors.apiKey }}</p>
         <p v-if="providerFor(editingApi).localHint" class="hint">{{ providerFor(editingApi).localHint }}</p>
@@ -1246,16 +1424,29 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="editingTemplate" class="modal-backdrop" role="presentation" @click.self="requestCloseEditor('template')">
-      <form class="editor template-editor" role="dialog" aria-modal="true" aria-labelledby="template-editor-title" :aria-hidden="confirmation ? 'true' : undefined" @submit.prevent="saveTemplate()" @input="editorDirty = true" @change="editorDirty = true" @keydown="handleEditorKeydown($event, 'template')">
+      <form class="editor template-editor" role="dialog" aria-modal="true" aria-labelledby="template-editor-title" :aria-hidden="confirmation ? 'true' : undefined" @submit.prevent="saveTemplate()" @input="editorDirty = true; clearTemplateTrialOutput()" @change="editorDirty = true; clearTemplateTrialOutput()" @keydown="handleEditorKeydown($event, 'template')">
         <header class="editor-header"><div><h2 id="template-editor-title">{{ editingTemplate.id ? '编辑模板' : '新建模板' }}</h2><p>默认只需填写名称、提示词和 API；高级参数按需展开。</p></div><button class="icon-button" type="button" aria-label="关闭模板编辑器" @click="requestCloseEditor('template')">×</button></header>
         <div v-if="Object.keys(templateErrors).length" class="form-summary" role="alert">请修正标记的字段后再继续。</div>
         <label>模板名称<input id="template-name" v-model="editingTemplate.name" :aria-invalid="Boolean(templateErrors.name)" aria-describedby="template-name-error" maxlength="40" placeholder="例如：提炼要点" /></label><p v-if="templateErrors.name" id="template-name-error" class="field-error">{{ templateErrors.name }}</p>
         <label>System Prompt<textarea id="template-systemPrompt" v-model="editingTemplate.systemPrompt" :aria-invalid="Boolean(templateErrors.systemPrompt)" aria-describedby="template-systemPrompt-error" rows="5" placeholder="你是一位… 请根据用户提供的文本…" /></label><p v-if="templateErrors.systemPrompt" id="template-systemPrompt-error" class="field-error">{{ templateErrors.systemPrompt }}</p>
         <div class="form-divider">调用 API</div>
-        <label>选择 API<select id="template-apiId" v-model="editingTemplate.apiId" :aria-invalid="Boolean(templateErrors.apiId)" aria-describedby="template-apiId-error" @change="onTemplateApiChange"><option value="">请选择 API</option><option v-for="api in apis" :key="api.id" :value="api.id">{{ apiLabel(api) }} · {{ api.baseUrl }}</option><option :value="NEW_API">＋ 在此新建 API 接入</option></select></label><p v-if="templateErrors.apiId" id="template-apiId-error" class="field-error">{{ templateErrors.apiId }}</p>
-        <div v-if="inlineApi" class="inline-api"><div class="inline-heading">新 API 接入</div><label>服务商<select v-model="inlineApi.providerId" @change="applyProviderPreset(inlineApi)"><option value="">自定义 / 其他兼容服务</option><option v-for="preset in PROVIDER_PRESETS" :key="preset.id" :value="preset.id">{{ preset.name }}</option></select></label><label>API Base URL<input id="inline-baseUrl" v-model="inlineApi.baseUrl" :aria-invalid="Boolean(inlineApiErrors.baseUrl)" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(inlineApi)" /></label><p v-if="inlineApiErrors.baseUrl" class="field-error">{{ inlineApiErrors.baseUrl }}</p><label v-if="providerFor(inlineApi).authMode !== 'none'">API Key <span v-if="providerFor(inlineApi).authMode === 'optional'" class="optional">（可选）</span><input id="inline-apiKey" v-model="inlineApi.apiKey" type="password" :aria-invalid="Boolean(inlineApiErrors.apiKey)" autocomplete="off" placeholder="sk-…" /></label><p v-if="inlineApiErrors.apiKey" class="field-error">{{ inlineApiErrors.apiKey }}</p><div class="field-row"><label>模型名称<input id="inline-model" v-model="inlineApi.model" :aria-invalid="Boolean(inlineApiErrors.model)" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="inlineApi.modelAlias" /></label></div><p v-if="inlineApiErrors.model" class="field-error">{{ inlineApiErrors.model }}</p></div>
-        <details class="advanced-fields"><summary>高级推理参数</summary><p>参数与当前模板绑定；留空时使用服务商默认值。字段名与 API 请求参数保持一致。</p><div class="field-row"><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('temperature')">temperature<input id="template-temperature" v-model.number="editingTemplate.inference.temperature" type="number" min="0" max="2" step="0.1" placeholder="0–2" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topP')">top_p<input id="template-topP" v-model.number="editingTemplate.inference.topP" type="number" min="0" max="1" step="0.05" placeholder="0–1" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topK')">top_k<input id="template-topK" v-model.number="editingTemplate.inference.topK" type="number" min="0" max="100" step="1" placeholder="0–100" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('maxTokens')">max_tokens<input id="template-maxTokens" v-model.number="editingTemplate.inference.maxTokens" type="number" min="1" max="128000" step="1" placeholder="例如 2048" /></label></div><label>reasoning_effort<select id="template-reasoningEffort" v-model="reasoningEffortSelection"><option value="">使用服务商默认值</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="custom">custom</option></select></label><label v-if="reasoningEffortCustom">自定义 reasoning_effort<input id="template-reasoningEffort-custom" v-model="editingTemplate.inference.reasoningEffort" type="text" placeholder="输入 API 接受的参数值" autocomplete="off" /></label><p class="hint">选择 custom 后可自由输入当前模型接受的值。</p><button class="secondary compact" type="button" @click="resetInferenceParams">恢复服务商默认</button></details>
-        <footer class="editor-footer"><button class="secondary" type="button" @click="requestCloseEditor('template')">取消</button><div><button class="secondary" type="button" @click="saveTemplate(true)">保存并试跑</button><button class="primary" type="submit">保存模板</button></div></footer>
+        <label>选择 API<AppSelect id="template-apiId" v-model="editingTemplate.apiId" :options="templateApiSelectOptions" aria-label="选择 API" :aria-invalid="Boolean(templateErrors.apiId)" aria-describedby="template-apiId-error" @change="onTemplateApiChange" /></label><p v-if="templateErrors.apiId" id="template-apiId-error" class="field-error">{{ templateErrors.apiId }}</p>
+        <div v-if="inlineApi" class="inline-api"><div class="inline-heading">新 API 接入</div><label>服务商<AppSelect v-model="inlineApi.providerId" :options="PROVIDER_SELECT_OPTIONS" aria-label="新 API 服务商" @change="applyProviderPreset(inlineApi)" /></label><label>API Base URL<input id="inline-baseUrl" v-model="inlineApi.baseUrl" :aria-invalid="Boolean(inlineApiErrors.baseUrl)" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(inlineApi)" /></label><p v-if="inlineApiErrors.baseUrl" class="field-error">{{ inlineApiErrors.baseUrl }}</p><label v-if="providerFor(inlineApi).authMode !== 'none'">API Key <span v-if="providerFor(inlineApi).authMode === 'optional'" class="optional">（可选）</span><input id="inline-apiKey" v-model="inlineApi.apiKey" type="password" :aria-invalid="Boolean(inlineApiErrors.apiKey)" autocomplete="off" placeholder="sk-…" /></label><p v-if="inlineApiErrors.apiKey" class="field-error">{{ inlineApiErrors.apiKey }}</p><div class="field-row"><label>模型名称<input id="inline-model" v-model="inlineApi.model" :aria-invalid="Boolean(inlineApiErrors.model)" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="inlineApi.modelAlias" /></label></div><p v-if="inlineApiErrors.model" class="field-error">{{ inlineApiErrors.model }}</p></div>
+        <details class="advanced-fields"><summary>高级推理参数</summary><p>参数与当前模板绑定；留空时使用服务商默认值。字段名与 API 请求参数保持一致。</p><div class="field-row"><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('temperature')">temperature<input id="template-temperature" v-model.number="editingTemplate.inference.temperature" type="number" min="0" max="2" step="0.1" placeholder="0–2" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topP')">top_p<input id="template-topP" v-model.number="editingTemplate.inference.topP" type="number" min="0" max="1" step="0.05" placeholder="0–1" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topK')">top_k<input id="template-topK" v-model.number="editingTemplate.inference.topK" type="number" min="0" max="100" step="1" placeholder="0–100" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('maxTokens')">max_tokens<input id="template-maxTokens" v-model.number="editingTemplate.inference.maxTokens" type="number" min="1" max="128000" step="1" placeholder="例如 2048" /></label></div><label>reasoning_effort<AppSelect id="template-reasoningEffort" v-model="reasoningEffortSelection" :options="REASONING_EFFORT_SELECT_OPTIONS" aria-label="reasoning_effort" /></label><label v-if="reasoningEffortCustom">自定义 reasoning_effort<input id="template-reasoningEffort-custom" v-model="editingTemplate.inference.reasoningEffort" type="text" placeholder="输入 API 接受的参数值" autocomplete="off" /></label><p class="hint">选择 custom 后可自由输入当前模型接受的值。</p><button class="secondary compact" type="button" @click="resetInferenceParams">恢复服务商默认</button></details>
+        <section class="template-trial">
+          <div><strong>试跑模板</strong><p>使用当前编辑内容发起测试，不会自动保存模板。</p></div>
+          <div class="template-trial-controls">
+            <textarea id="template-trial-text" v-model="templateTrialText" rows="3" :aria-invalid="Boolean(templateTrialError)" aria-describedby="template-trial-error" placeholder="输入要处理的测试文本…" @input.stop="clearTemplateTrialOutput"></textarea>
+            <button class="secondary" type="button" :disabled="isRunningTemplateTrial" @click="runTemplateTrial">{{ isRunningTemplateTrial ? '试跑中…' : '试跑' }}</button>
+          </div>
+          <p v-if="templateTrialError" id="template-trial-error" class="field-error">{{ templateTrialError }}</p>
+          <p v-if="templateTrialState.message" class="test-result template-trial-status" :class="templateTrialState.kind" role="status">{{ templateTrialState.message }}</p>
+          <div v-if="templateTrialThinking || templateTrialResult" class="template-trial-output" aria-live="polite">
+            <details v-if="templateTrialThinking"><summary>推理过程</summary><pre>{{ templateTrialThinking }}</pre></details>
+            <div v-if="templateTrialResult" class="template-trial-answer"><strong>回答</strong><pre>{{ templateTrialResult }}</pre></div>
+          </div>
+        </section>
+        <footer class="editor-footer"><button class="secondary" type="button" @click="requestCloseEditor('template')">取消</button><button class="primary" type="submit">保存模板</button></footer>
       </form>
     </section>
 
@@ -1273,7 +1464,7 @@ onBeforeUnmount(() => {
         <h2 id="migration-title">先迁移模板，再删除 API</h2>
         <p>“{{ apiLabel(apiMigration.source) }}”被 {{ apiUsageCount(apiMigration.source.id) }} 个模板使用。请选择要替换为的 API。</p>
         <p class="migration-list">受影响模板：{{ templates.filter(template => template.apiId === apiMigration?.source.id).map(template => template.name).join('、') }}</p>
-        <label>替换为<select v-model="apiMigration.replacementId"><option value="">请选择 API</option><option v-for="api in apis.filter(item => item.id !== apiMigration?.source.id)" :key="api.id" :value="api.id">{{ apiLabel(api) }} · {{ providerFor(api).name }}</option></select></label>
+        <label>替换为<AppSelect v-model="apiMigration.replacementId" :options="migrationApiSelectOptions" aria-label="替换为 API" /></label>
         <footer><button class="secondary" @click="closeApiMigration">取消</button><button class="primary danger" @click="migrateApiReferences">迁移并删除</button></footer>
       </article>
     </section>

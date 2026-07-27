@@ -8,7 +8,7 @@ const vm = require('node:vm')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'preload', 'services.js'), 'utf8')
 
-function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firstByteTimeout } = {}) {
+function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firstByteTimeout, dbStorageValues = new Map() } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'instant-llm-services-'))
   const sentEvents = []
   const clipboard = []
@@ -24,6 +24,11 @@ function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firs
     getCursorScreenPoint: () => ({ x: 80, y: 80 }),
     getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }),
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }),
+    dbStorage: {
+      setItem: (key, value) => dbStorageValues.set(key, value),
+      getItem: key => dbStorageValues.get(key),
+      removeItem: key => dbStorageValues.delete(key)
+    },
     createBrowserWindow(_url, _options, ready) {
       createdWindows.push(_url)
       createdWindowOptions.push(_options)
@@ -96,11 +101,25 @@ function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firs
     createdWindowStates,
     dispatchedEvents,
     cryptoValues,
+    dbStorageValues,
     userData,
     mainWindowWasShown: () => mainWindowShown > 0,
     emitResultAction(action) { ipcListeners.get('instant-llm:result-action')?.({}, action) }
   }
 }
+
+test('floating-window appearance persists in uTools dbStorage across plugin sessions', () => {
+  const sharedStorage = new Map()
+  const firstSession = createPreload({ dbStorageValues: sharedStorage })
+  assert.equal(firstSession.services.getFloatingThemePreference(), null)
+  assert.equal(firstSession.services.setFloatingThemePreference('light'), true)
+  assert.equal(firstSession.services.getFloatingThemePreference(), 'light')
+
+  const nextSession = createPreload({ dbStorageValues: sharedStorage })
+  assert.equal(nextSession.services.getFloatingThemePreference(), 'light')
+  nextSession.services.setFloatingThemePreference('system')
+  assert.equal(nextSession.services.getFloatingThemePreference(), 'system')
+})
 
 function startMockServer() {
   const requests = []
@@ -256,6 +275,32 @@ test('preload service classifies HTTP errors and streams thinking plus answer in
   }
 })
 
+test('inline streaming returns thinking and answer without creating a floating window', async () => {
+  const mock = await startMockServer()
+  try {
+    const preview = createPreload()
+    const chunks = []
+    const thinkingChunks = []
+    const result = await preview.services.streamInline(
+      { baseUrl: mock.baseUrl + '/stream', model: 'demo', apiKey: '', headers: {} },
+      '系统提示',
+      '输入文本',
+      { temperature: 0.2 },
+      {
+        onThinkingChunk: chunk => thinkingChunks.push(chunk),
+        onChunk: chunk => chunks.push(chunk)
+      }
+    )
+    assert.equal(result.content, '你好')
+    assert.equal(result.thinking, '先想')
+    assert.deepEqual(chunks, ['你好'])
+    assert.deepEqual(thinkingChunks, ['先想'])
+    assert.equal(preview.createdWindows.length, 0)
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve))
+  }
+})
+
 test('streaming requests show only the orbit loader until the first answer token', async () => {
   const mock = await startMockServer()
   try {
@@ -265,17 +310,20 @@ test('streaming requests show only the orbit loader until the first answer token
       '系统提示',
       '输入文本',
       '首 token 测试',
-      {}
+      {},
+      'light'
     )
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(preview.createdWindows.length, 1)
     assert.match(preview.createdWindows[0], /^loading\.html\?requestId=/)
+    assert.equal(new URL(preview.createdWindows[0], 'http://localhost').searchParams.get('theme'), 'light')
     assert.equal(preview.createdWindowStates[0].shown, true)
     assert.equal(preview.createdWindowStates[0].closed, false)
 
     const result = await pending
     assert.equal(result.content, '稍后')
     assert.match(preview.createdWindows[1], /^result\.html\?requestId=/)
+    assert.equal(new URL(preview.createdWindows[1], 'http://localhost').searchParams.get('theme'), 'light')
     assert.equal(preview.createdWindowStates[0].closed, true)
     assert.equal(preview.createdWindowStates[1].shown, true)
     assert.equal(preview.createdWindowStates[1].shownInactive, true)
@@ -283,6 +331,36 @@ test('streaming requests show only the orbit loader until the first answer token
     const statuses = preview.sentEvents.filter(event => event.name === 'instant-llm:status')
     assert.equal(statuses[statuses.length - 1].content.status, 'completed')
     assert.equal(statuses.some(event => event.content.status === 'cancelling'), false)
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve))
+  }
+})
+
+test('floating-window theme defaults to dark and rejects unsupported values', async () => {
+  const mock = await startMockServer()
+  try {
+    const defaultTheme = createPreload()
+    await defaultTheme.services.streamToFloating(
+      { baseUrl: mock.baseUrl, model: 'demo', apiKey: '', headers: {} },
+      '',
+      '输入文本',
+      '默认主题',
+      {}
+    )
+    assert.equal(new URL(defaultTheme.createdWindows[0], 'http://localhost').searchParams.get('theme'), 'dark')
+    assert.equal(new URL(defaultTheme.createdWindows[1], 'http://localhost').searchParams.get('theme'), 'dark')
+
+    const invalidTheme = createPreload()
+    await invalidTheme.services.streamToFloating(
+      { baseUrl: mock.baseUrl, model: 'demo', apiKey: '', headers: {} },
+      '',
+      '输入文本',
+      '无效主题',
+      {},
+      'sepia'
+    )
+    assert.equal(new URL(invalidTheme.createdWindows[0], 'http://localhost').searchParams.get('theme'), 'dark')
+    assert.equal(new URL(invalidTheme.createdWindows[1], 'http://localhost').searchParams.get('theme'), 'dark')
   } finally {
     await new Promise(resolve => mock.server.close(resolve))
   }

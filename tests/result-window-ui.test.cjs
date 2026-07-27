@@ -4,6 +4,10 @@ const path = require('node:path')
 const test = require('node:test')
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'result.html'), 'utf8')
+const loadingHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'loading.html'), 'utf8')
+const loadingPreload = fs.readFileSync(path.join(__dirname, '..', 'public', 'preload', 'loading.js'), 'utf8')
+const orbitLoader = fs.readFileSync(path.join(__dirname, '..', 'public', 'math-orbit-loader.js'), 'utf8')
+const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.vue'), 'utf8')
 
 test('floating result window uses the dark framed surface from the visual reference', () => {
   assert.match(html, /--window-bg:\s*#191919/)
@@ -19,6 +23,36 @@ test('floating result actions live in a full-width divided bottom bar', () => {
   assert.match(html, /class="toolbar-primary"/)
   assert.match(html, /class="toolbar-secondary"/)
   assert.match(html, /id="settings" class="settings"/)
+})
+
+test('floating windows support explicit light mode and system color preference', () => {
+  assert.match(html, /:root\[data-theme="light"\][\s\S]*?--window-bg:\s*#fbfbfa[\s\S]*?--window-border:\s*#c9c8c6/)
+  assert.match(html, /@media \(prefers-color-scheme: light\)[\s\S]*?:root\[data-theme="system"\]/)
+  assert.match(loadingHtml, /:root\[data-theme="light"\][\s\S]*?--loader-bg:\s*#fbfbfa[\s\S]*?--loader-border:\s*#c9c8c6/)
+  assert.match(loadingHtml, /@media \(prefers-color-scheme: light\)[\s\S]*?:root\[data-theme="system"\]/)
+  assert.match(loadingPreload, /theme === 'system' && colorScheme\.matches/)
+  assert.match(orbitLoader, /foreground:\s*'#ffffff'/)
+  assert.match(orbitLoader, /this\.options\.foreground/)
+})
+
+test('loader token capsule shadow stays inside the transparent loading window', () => {
+  assert.match(loadingHtml, /#thinking-count\s*\{[\s\S]*?top:\s*48px;[\s\S]*?height:\s*22px;[\s\S]*?0 2px 4px var\(--loader-shadow\)/)
+  assert.doesNotMatch(loadingHtml, /#thinking-count\s*\{[\s\S]*?0 4px 10px var\(--loader-shadow\)/)
+})
+
+test('app exposes persisted dark, light, and system floating-window appearance settings with dark default', () => {
+  assert.match(app, /STORAGE_FLOATING_THEME = 'instant-llm\/floating-theme'/)
+  assert.match(app, /readFloatingThemePreference\(\)/)
+  assert.match(app, /getFloatingThemePreference\?\.\(\)/)
+  assert.match(app, /setFloatingThemePreference\?\.\(floatingTheme\.value\)/)
+  assert.match(app, /document\.documentElement\.dataset\.theme = theme/)
+  assert.match(app, /applyAppTheme\(floatingTheme\.value\)/)
+  assert.match(app, /class="appearance-switch"[\s\S]*?role="group" aria-label="界面外观"/)
+  assert.match(app, /aria-label="浅色"[\s\S]*?selectFloatingTheme\('light'\)/)
+  assert.match(app, /aria-label="深色"[\s\S]*?selectFloatingTheme\('dark'\)/)
+  assert.match(app, /aria-label="跟随系统"[\s\S]*?selectFloatingTheme\('system'\)/)
+  assert.match(app, /class="appearance-indicator"/)
+  assert.match(app, /streamToFloating\?\.\(api, template\.systemPrompt, text, template\.name, template\.inference, floatingTheme\.value\)/)
 })
 
 test('floating result exposes a drag region and a resize affordance', () => {

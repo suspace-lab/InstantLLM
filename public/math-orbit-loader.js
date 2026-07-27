@@ -97,6 +97,7 @@ export class MathOrbitRenderer {
       points: 32,
       duration: 6000,
       background: '#000000',
+      foreground: '#ffffff',
       ...options,
     };
 
@@ -246,8 +247,8 @@ export class MathOrbitRenderer {
     for (const dot of dots) {
       ctx.save();
       ctx.globalAlpha = dot.alpha;
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = '#ffffff';
+      ctx.fillStyle = this.options.foreground || '#ffffff';
+      ctx.shadowColor = this.options.foreground || '#ffffff';
       ctx.shadowBlur = side * 0.031 * Math.pow(dot.proximity, 2.35);
       ctx.beginPath();
       ctx.arc(dot.x, dot.y, Math.max(0.5, dot.radius), 0, TAU);
@@ -297,7 +298,7 @@ export class MathOrbitLoaderElement extends HTMLElementBase {
   static get observedAttributes() {
     // waves is retained as an ignored legacy attribute, so this file can replace
     // the previous phase-wave build without requiring markup changes.
-    return ['size', 'points', 'beads', 'waves', 'duration', 'paused', 'aria-label'];
+    return ['size', 'points', 'beads', 'waves', 'duration', 'background', 'foreground', 'paused', 'aria-label'];
   }
 
   constructor() {
@@ -314,7 +315,7 @@ export class MathOrbitLoaderElement extends HTMLElementBase {
           overflow: hidden;
           vertical-align: middle;
           contain: strict;
-          background: #000;
+          background: var(--math-orbit-background, #000);
         }
         canvas {
           display: block;
@@ -361,12 +362,15 @@ export class MathOrbitLoaderElement extends HTMLElementBase {
       size: Number(this.getAttribute('size')) || 56,
       points: explicitPoints || (legacyBeads ? legacyBeads * 4 + 8 : 32),
       duration: Number(this.getAttribute('duration')) || 6000,
+      background: this.getAttribute('background') || '#000000',
+      foreground: this.getAttribute('foreground') || '#ffffff',
     };
   }
 
   sync() {
     const size = clamp(Number(this.getAttribute('size')) || 56, 28, 240);
     this.style.setProperty('--math-orbit-size', `${size}px`);
+    this.style.setProperty('--math-orbit-background', this.getAttribute('background') || '#000000');
   }
 
   start() {
@@ -387,4 +391,3 @@ export function defineMathOrbitLoader(tagName = 'math-orbit-loader') {
 if (typeof window !== 'undefined' && 'customElements' in window) {
   defineMathOrbitLoader();
 }
-

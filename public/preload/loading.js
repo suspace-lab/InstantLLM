@@ -1,6 +1,17 @@
 const { ipcRenderer } = require('electron')
 
 let latestCount = 0
+const requestedTheme = new URLSearchParams(location.search).get('theme')
+const theme = requestedTheme === 'light' || requestedTheme === 'system' ? requestedTheme : 'dark'
+const colorScheme = window.matchMedia('(prefers-color-scheme: light)')
+
+function applyLoaderTheme() {
+  const light = theme === 'light' || (theme === 'system' && colorScheme.matches)
+  const loader = document.querySelector('math-orbit-loader')
+  if (!loader) return
+  loader.setAttribute('background', light ? '#fbfbfa' : '#000000')
+  loader.setAttribute('foreground', light ? '#6f6d69' : '#ffffff')
+}
 
 function renderTokenState() {
   const capsule = document.getElementById('thinking-count')
@@ -19,4 +30,11 @@ ipcRenderer.on('instant-llm:token-count', (_event, count) => {
   renderTokenState()
 })
 
-window.addEventListener('DOMContentLoaded', renderTokenState)
+window.addEventListener('DOMContentLoaded', () => {
+  renderTokenState()
+  applyLoaderTheme()
+})
+
+if (theme === 'system') {
+  colorScheme.addEventListener?.('change', applyLoaderTheme)
+}

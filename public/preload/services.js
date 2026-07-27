@@ -15,6 +15,7 @@ const LOADER_WINDOW_HEIGHT = 78
 const LOADER_ORBIT_TOP = 8
 const LOADER_CURSOR_GAP = 12
 const UTOOLS_SECRET_PREFIX = 'instant-llm/secret/'
+const FLOATING_THEME_PREFERENCE_KEY = 'instant-llm/floating-theme'
 const activeRequests = new Map()
 
 function getChatCompletionsUrl(baseUrl) {
@@ -89,6 +90,34 @@ function loaderResultAnchor(loader, cursor) {
   }
 }
 
+function normalizeFloatingTheme(value) {
+  return value === 'light' || value === 'system' ? value : 'dark'
+}
+
+function getFloatingThemePreference() {
+  try {
+    const value = window.utools?.dbStorage?.getItem(FLOATING_THEME_PREFERENCE_KEY)
+    return value === 'dark' || value === 'light' || value === 'system' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function setFloatingThemePreference(value) {
+  const normalized = normalizeFloatingTheme(value)
+  try {
+    if (!window.utools?.dbStorage) return false
+    window.utools.dbStorage.setItem(FLOATING_THEME_PREFERENCE_KEY, normalized)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function floatingWindowUrl(file, requestId, theme) {
+  return file + '?requestId=' + encodeURIComponent(requestId) + '&theme=' + encodeURIComponent(normalizeFloatingTheme(theme))
+}
+
 function createWindow(url, options, onReady, showWithoutFocus = false) {
   const win = window.utools.createBrowserWindow(url, {
     show: false,
@@ -112,10 +141,10 @@ function createWindow(url, options, onReady, showWithoutFocus = false) {
   return win
 }
 
-function createResultWindow(cursor, requestId, title, onReady, anchor) {
+function createResultWindow(cursor, requestId, title, onReady, anchor, theme) {
   const { width, height } = resultWindowSize(anchor || cursor)
   const position = anchor ? anchoredPosition(anchor, width, height) : floatingPosition(cursor, width, height)
-  return createWindow('result.html?requestId=' + encodeURIComponent(requestId), {
+  return createWindow(floatingWindowUrl('result.html', requestId, theme), {
     width,
     height,
     x: position.x,
@@ -133,9 +162,9 @@ function createResultWindow(cursor, requestId, title, onReady, anchor) {
   }, true)
 }
 
-function createLoaderWindow(cursor, requestId, onReady) {
+function createLoaderWindow(cursor, requestId, onReady, theme) {
   const position = loaderPosition(cursor)
-  return createWindow('loading.html?requestId=' + encodeURIComponent(requestId), {
+  return createWindow(floatingWindowUrl('loading.html', requestId, theme), {
     width: LOADER_WINDOW_WIDTH,
     height: LOADER_WINDOW_HEIGHT,
     x: position.x,
@@ -495,8 +524,9 @@ function sendResultEvent(state, name, content) {
   else state.pending.push({ name, content })
 }
 
-function streamToFloating(config, systemPrompt, selectedText, title, inference) {
+function streamToFloating(config, systemPrompt, selectedText, title, inference, themePreference = 'dark') {
   const requestId = 'instant-llm-' + Date.now() + '-' + Math.random().toString(16).slice(2)
+  const floatingTheme = normalizeFloatingTheme(themePreference)
   const cursor = window.utools.getCursorScreenPoint()
   const state = { window: null, loader: null, loaderReady: false, streamTokenCount: 0, ready: false, pending: [] }
   let responseText = ''
@@ -514,7 +544,7 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference) 
     state.loader = createLoaderWindow(cursor, requestId, win => {
       state.loaderReady = true
       win.webContents.send('instant-llm:token-count', state.streamTokenCount)
-    })
+    }, floatingTheme)
   }
   const revealResult = () => {
     if (state.window) {
@@ -533,7 +563,7 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference) 
       closeWindow(state.loader)
       state.loader = null
       state.loaderReady = false
-    }, anchor)
+    }, anchor, floatingTheme)
   }
   showLoader()
   const setStatus = (status, message) => sendResultEvent(state, 'instant-llm:status', { status, message })
@@ -625,6 +655,47 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference) 
   return start()
 }
 
+function streamInline(config, systemPrompt, selectedText, inference, events = {}) {
+  const requestId = 'instant-llm-inline-' + Date.now() + '-' + Math.random().toString(16).slice(2)
+  let responseText = ''
+  let thinkingText = ''
+  const request = requestChat(getChatCompletionsUrl(config.baseUrl), addInferenceParams({
+    model: config.model,
+    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: selectedText }],
+    stream: true
+  }, inference), config.apiKey, {
+    onFirstByte() {
+      events.onFirstByte?.()
+    },
+    onThinkingChunk(content) {
+      thinkingText += content
+      events.onThinkingChunk?.(content)
+    },
+    onChunk(content) {
+      responseText += content
+      events.onChunk?.(content)
+    }
+  }, config.headers)
+
+  activeRequests.set(requestId, {
+    apiId: config.id,
+    cancel(message) {
+      request.cancel(message || '请求已取消。')
+    }
+  })
+
+  return request.promise.then(receivedContent => {
+    if (!receivedContent || !responseText.trim()) {
+      const error = new Error('模型没有返回可显示的文本。')
+      error.code = 'EMPTY_RESPONSE'
+      throw error
+    }
+    return { content: responseText, thinking: thinkingText }
+  }).finally(() => {
+    activeRequests.delete(requestId)
+  })
+}
+
 async function testConnection(config) {
   const request = requestChat(getChatCompletionsUrl(config.baseUrl), {
     model: config.model,
@@ -665,7 +736,10 @@ window.services = {
   getSecret,
   setSecret,
   deleteSecret,
+  getFloatingThemePreference,
+  setFloatingThemePreference,
   testConnection,
+  streamInline,
   streamToFloating,
   cancelActiveRequest() {
     activeRequests.forEach(item => item.cancel('插件已退出，已停止请求。'))

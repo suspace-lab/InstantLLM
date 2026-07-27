@@ -4,7 +4,39 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Instant LLM 正在生成</title>
+    <script>
+      (function () {
+        const value = new URLSearchParams(location.search).get('theme')
+        document.documentElement.dataset.theme = value === 'light' || value === 'system' ? value : 'dark'
+      })()
+    </script>
     <style>
+      :root {
+        color-scheme: dark;
+        --loader-bg: #000000;
+        --loader-border: #515151;
+        --loader-text: #b8b8b8;
+        --loader-ring: rgba(214, 224, 255, .16);
+        --loader-shadow: rgba(0, 0, 0, .46);
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --loader-bg: #fbfbfa;
+        --loader-border: #c9c8c6;
+        --loader-text: #77736f;
+        --loader-ring: rgba(95, 91, 86, .12);
+        --loader-shadow: rgba(53, 50, 46, .16);
+      }
+      @media (prefers-color-scheme: light) {
+        :root[data-theme="system"] {
+          color-scheme: light;
+          --loader-bg: #fbfbfa;
+          --loader-border: #c9c8c6;
+          --loader-text: #77736f;
+          --loader-ring: rgba(95, 91, 86, .12);
+          --loader-shadow: rgba(53, 50, 46, .16);
+        }
+      }
       * { box-sizing: border-box; }
       html, body {
         width: 100%;
@@ -26,8 +58,8 @@
         overflow: visible;
         border-radius: 50%;
         box-shadow:
-          0 0 0 .5px rgba(214, 224, 255, .16),
-          0 4px 10px rgba(0, 0, 0, .46);
+          0 0 0 .5px var(--loader-ring),
+          0 4px 10px var(--loader-shadow);
         backface-visibility: hidden;
         transform: translateZ(0);
         -webkit-app-region: drag;
@@ -36,7 +68,7 @@
         position: absolute;
         z-index: 1;
         inset: 0;
-        border: 1px solid #515151;
+        border: 1px solid var(--loader-border);
         border-radius: inherit;
         content: "";
         pointer-events: none;
@@ -51,13 +83,13 @@
         min-width: 68px;
         height: 22px;
         padding: 0 8px;
-        border: 1px solid #515151;
+        border: 1px solid var(--loader-border);
         border-radius: 999px;
-        color: #b8b8b8;
-        background: #000;
+        color: var(--loader-text);
+        background: var(--loader-bg);
         box-shadow:
-          0 0 0 .5px rgba(214, 224, 255, .12),
-          0 4px 10px rgba(0, 0, 0, .4);
+          0 0 0 .5px var(--loader-ring),
+          0 2px 4px var(--loader-shadow);
         font-size: 10px;
         font-variant-numeric: tabular-nums;
         font-weight: 600;
