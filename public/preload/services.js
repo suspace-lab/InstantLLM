@@ -16,6 +16,11 @@ const LOADER_ORBIT_TOP = 8
 const LOADER_CURSOR_GAP = 12
 const UTOOLS_SECRET_PREFIX = 'instant-llm/secret/'
 const FLOATING_THEME_PREFERENCE_KEY = 'instant-llm/floating-theme'
+const SYNCED_CONFIG_KEYS = new Set([
+  'instant-llm/apis',
+  'instant-llm/templates',
+  'instant-llm/schema-version'
+])
 const activeRequests = new Map()
 
 function getChatCompletionsUrl(baseUrl) {
@@ -111,6 +116,82 @@ function setFloatingThemePreference(value) {
     return true
   } catch {
     return false
+  }
+}
+
+function getSyncedConfig(key) {
+  if (!SYNCED_CONFIG_KEYS.has(key)) return undefined
+  try {
+    return window.utools?.dbStorage?.getItem(key)
+  } catch {
+    return undefined
+  }
+}
+
+function setSyncedConfig(key, value) {
+  if (!SYNCED_CONFIG_KEYS.has(key)) return false
+  try {
+    if (!window.utools?.dbStorage) return false
+    window.utools.dbStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cloudSyncState() {
+  try {
+    return window.utools?.db?.replicateStateFromCloud?.()
+  } catch {
+    return null
+  }
+}
+
+function getUtoolsAiModels() {
+  if (typeof window.utools?.allAiModels !== 'function') return Promise.resolve([])
+  return window.utools.allAiModels().then(models => Array.isArray(models) ? models : [])
+}
+
+function redirectAiModelsSetting() {
+  if (typeof window.utools?.redirectAiModelsSetting !== 'function') return false
+  try {
+    window.utools.redirectAiModelsSetting()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function exportTemplatesFile(content) {
+  try {
+    const file = window.utools?.showSaveDialog?.({
+      title: '导出 Instant LLM 模板',
+      defaultPath: 'instant-llm-templates.json',
+      buttonLabel: '导出',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory']
+    })
+    if (!file) return { cancelled: true }
+    fs.writeFileSync(file, String(content || ''), { encoding: 'utf8', mode: 0o600 })
+    return { cancelled: false, path: file }
+  } catch (error) {
+    throw new Error('导出模板失败：' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+function importTemplatesFile() {
+  try {
+    const files = window.utools?.showOpenDialog?.({
+      title: '导入 Instant LLM 模板',
+      buttonLabel: '导入',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile']
+    })
+    const file = files?.[0]
+    if (!file) return { cancelled: true }
+    return { cancelled: false, path: file, content: fs.readFileSync(file, 'utf8') }
+  } catch (error) {
+    throw new Error('导入模板失败：' + (error instanceof Error ? error.message : String(error)))
   }
 }
 
@@ -426,6 +507,83 @@ function requestChat(url, payload, apiKey, events = {}, customHeaders = {}) {
   return { promise, cancel }
 }
 
+function requestUtoolsAi(model, messages, events = {}) {
+  let receivedContent = false
+  let receivedFirstByte = false
+  let call
+  let settled = false
+  let firstByteTimer
+  let totalTimer
+  let resolvePromise
+  let rejectPromise
+
+  const cleanup = () => {
+    clearTimeout(firstByteTimer)
+    clearTimeout(totalTimer)
+  }
+  const resolve = value => {
+    if (settled) return
+    settled = true
+    cleanup()
+    resolvePromise(value)
+  }
+  const reject = error => {
+    if (settled) return
+    settled = true
+    cleanup()
+    rejectPromise(error)
+  }
+  const cancel = reason => {
+    if (settled) return
+    const error = reason instanceof Error ? reason : abortError(reason || '请求已取消。')
+    try { call?.abort?.() } catch {}
+    events.onAbort?.(error)
+    reject(error)
+  }
+
+  const promise = new Promise((resolveValue, rejectValue) => {
+    resolvePromise = resolveValue
+    rejectPromise = rejectValue
+    try {
+      call = window.utools.ai({
+        model: model || undefined,
+        messages: messages.map(message => ({ role: message.role, content: message.content }))
+      }, chunk => {
+        if (!receivedFirstByte) {
+          receivedFirstByte = true
+          events.onFirstByte?.()
+        }
+        const thinking = textFrom(chunk?.reasoning_content)
+        const content = textFrom(chunk?.content)
+        if (thinking) {
+          events.onThinkingChunk?.(thinking)
+        }
+        if (content) {
+          receivedContent = true
+          events.onChunk?.(content)
+        }
+      })
+      Promise.resolve(call).then(() => resolve(receivedContent)).catch(reject)
+      firstByteTimer = setTimeout(() => cancel(timeoutError('first')), FIRST_BYTE_TIMEOUT)
+      totalTimer = setTimeout(() => cancel(timeoutError('total')), TOTAL_TIMEOUT)
+    } catch (error) {
+      reject(error)
+    }
+  })
+  return { promise, cancel }
+}
+
+function requestModel(config, messages, inference, events = {}) {
+  if (config.providerId === 'utools-ai') {
+    return requestUtoolsAi(config.model, messages, events)
+  }
+  return requestChat(getChatCompletionsUrl(config.baseUrl), addInferenceParams({
+    model: config.model,
+    messages,
+    stream: true
+  }, inference), config.apiKey, events, config.headers)
+}
+
 function safeStorageAvailable() {
   try {
     return Boolean(safeStorage?.isEncryptionAvailable?.())
@@ -441,8 +599,8 @@ function utoolsCryptoStorage() {
 }
 
 function secretStorageBackend() {
-  if (safeStorageAvailable()) return 'electron-safe-storage'
   if (utoolsCryptoStorage()) return 'utools-db-crypto'
+  if (safeStorageAvailable()) return 'electron-safe-storage'
   return 'unavailable'
 }
 
@@ -506,7 +664,13 @@ function getSecret(id) {
   try {
     if (backend === 'utools-db-crypto') {
       const value = utoolsCryptoStorage()?.getItem(utoolsSecretKey(id))
-      return typeof value === 'string' ? value : ''
+      if (typeof value === 'string') return value
+      if (!safeStorageAvailable()) return ''
+      const legacyValue = readSecrets()[id]
+      if (!legacyValue) return ''
+      const decrypted = safeStorage.decryptString(Buffer.from(legacyValue, 'base64'))
+      utoolsCryptoStorage()?.setItem(utoolsSecretKey(id), decrypted)
+      return decrypted
     }
     const value = readSecrets()[id]
     return value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : ''
@@ -516,7 +680,15 @@ function getSecret(id) {
 }
 
 function deleteSecret(id) {
-  return setSecret(id, '')
+  const deleted = setSecret(id, '')
+  if (safeStorageAvailable()) {
+    const secrets = readSecrets()
+    if (Object.hasOwn(secrets, id)) {
+      delete secrets[id]
+      writeSecrets(secrets)
+    }
+  }
+  return deleted
 }
 
 function sendResultEvent(state, name, content) {
@@ -528,7 +700,9 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference, 
   const requestId = 'instant-llm-' + Date.now() + '-' + Math.random().toString(16).slice(2)
   const floatingTheme = normalizeFloatingTheme(themePreference)
   const cursor = window.utools.getCursorScreenPoint()
+  const initialMessages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: selectedText }]
   const state = { window: null, loader: null, loaderReady: false, streamTokenCount: 0, ready: false, pending: [] }
+  let conversationMessages = initialMessages.map(message => ({ ...message }))
   let responseText = ''
   let thinkingText = ''
   let pendingAnswerPrefix = ''
@@ -568,21 +742,17 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference, 
   showLoader()
   const setStatus = (status, message) => sendResultEvent(state, 'instant-llm:status', { status, message })
   const setError = message => sendResultEvent(state, 'instant-llm:error', message)
-  const start = () => {
-    showLoader()
+  const start = ({ resetWindow = true, useLoader = true } = {}) => {
+    if (useLoader) showLoader()
     responseText = ''
     thinkingText = ''
     pendingAnswerPrefix = ''
     answerStarted = false
     requestStartedAt = Date.now()
     state.streamTokenCount = 0
-    sendResultEvent(state, 'instant-llm:reset', null)
+    if (resetWindow) sendResultEvent(state, 'instant-llm:reset', null)
     setStatus('connecting', '正在连接模型…')
-    const request = requestChat(getChatCompletionsUrl(config.baseUrl), addInferenceParams({
-      model: config.model,
-      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: selectedText }],
-      stream: true
-    }, inference), config.apiKey, {
+    const request = requestModel(config, conversationMessages.map(message => ({ ...message })), inference, {
       onFirstByte() { setStatus('streaming', '正在生成…') },
       onThinkingChunk(content) {
         thinkingText += content
@@ -609,7 +779,7 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference, 
         responseText += content
         sendResultEvent(state, 'instant-llm:chunk', content)
       }
-    }, config.headers)
+    })
     requestInFlight = true
     current = request
     activeRequests.set(requestId, {
@@ -630,7 +800,15 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference, 
       },
       retry() {
         if (requestInFlight) return
+        conversationMessages = initialMessages.map(message => ({ ...message }))
         start().catch(() => {})
+      },
+      continue(content) {
+        const nextUserMessage = String(content || '').trim()
+        if (requestInFlight || !nextUserMessage) return
+        conversationMessages.push({ role: 'user', content: nextUserMessage })
+        sendResultEvent(state, 'instant-llm:follow-up', nextUserMessage)
+        start({ resetWindow: false, useLoader: false }).catch(() => {})
       }
     })
     return request.promise.then(receivedContent => {
@@ -640,6 +818,7 @@ function streamToFloating(config, systemPrompt, selectedText, title, inference, 
         error.code = 'EMPTY_RESPONSE'
         throw error
       }
+      conversationMessages.push({ role: 'assistant', content: responseText })
       setStatus('completed', '已完成')
       return { content: responseText, thinking: thinkingText }
     }).catch(error => {
@@ -659,11 +838,10 @@ function streamInline(config, systemPrompt, selectedText, inference, events = {}
   const requestId = 'instant-llm-inline-' + Date.now() + '-' + Math.random().toString(16).slice(2)
   let responseText = ''
   let thinkingText = ''
-  const request = requestChat(getChatCompletionsUrl(config.baseUrl), addInferenceParams({
-    model: config.model,
-    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: selectedText }],
-    stream: true
-  }, inference), config.apiKey, {
+  const request = requestModel(config, [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: selectedText }
+  ], inference, {
     onFirstByte() {
       events.onFirstByte?.()
     },
@@ -675,7 +853,7 @@ function streamInline(config, systemPrompt, selectedText, inference, events = {}
       responseText += content
       events.onChunk?.(content)
     }
-  }, config.headers)
+  })
 
   activeRequests.set(requestId, {
     apiId: config.id,
@@ -697,6 +875,11 @@ function streamInline(config, systemPrompt, selectedText, inference, events = {}
 }
 
 async function testConnection(config) {
+  if (config.providerId === 'utools-ai') {
+    const models = await getUtoolsAiModels()
+    if (!models.some(model => model.id === config.model)) throw new Error('所选 uTools AI 模型不可用，请重新选择。')
+    return { message: 'uTools AI 模型可用。' }
+  }
   const request = requestChat(getChatCompletionsUrl(config.baseUrl), {
     model: config.model,
     messages: [{ role: 'user', content: 'ping' }],
@@ -712,6 +895,7 @@ ipcRenderer.on('instant-llm:result-action', (_event, action) => {
   const current = activeRequests.get(action.requestId)
   if (action.type === 'stop' || action.type === 'close') current?.cancel(action.type === 'close' ? '结果窗口已关闭，已停止请求。' : '已停止请求。')
   if (action.type === 'retry') current?.retry()
+  if (action.type === 'continue') current?.continue(action.content)
   if (action.type === 'drag-move') current?.move(action.position)
   if (action.type === 'open-settings') {
     window.utools?.showMainWindow?.()
@@ -738,6 +922,13 @@ window.services = {
   deleteSecret,
   getFloatingThemePreference,
   setFloatingThemePreference,
+  getSyncedConfig,
+  setSyncedConfig,
+  cloudSyncState,
+  getUtoolsAiModels,
+  redirectAiModelsSetting,
+  exportTemplatesFile,
+  importTemplatesFile,
   testConnection,
   streamInline,
   streamToFloating,

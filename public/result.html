@@ -173,6 +173,7 @@
         background: var(--window-bg);
         clip-path: inset(0 round 20px);
       }
+      .window:focus { outline: none; }
       .header {
         position: absolute;
         z-index: 2;
@@ -241,9 +242,9 @@
         right: 0;
         bottom: 0;
         left: 0;
-        display: flex;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
         align-items: center;
-        gap: 4px;
         height: 58px;
         padding: 8px 11px 8px 14px;
         overflow-x: auto;
@@ -253,8 +254,108 @@
         scrollbar-width: none;
       }
       .toolbar::-webkit-scrollbar { display: none; }
+      .toolbar-actions {
+        grid-area: 1 / 1;
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        align-items: center;
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        transition:
+          opacity 150ms ease,
+          transform 240ms cubic-bezier(.22, 1, .36, 1),
+          visibility 0s linear;
+        visibility: visible;
+        -webkit-app-region: no-drag;
+      }
       .toolbar-primary, .toolbar-secondary { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
       .toolbar-secondary { margin-left: auto; }
+      .chat-composer {
+        grid-area: 1 / 1;
+        display: flex;
+        width: 100%;
+        height: 42px;
+        min-width: 0;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border: 1px solid var(--window-border);
+        border-radius: 21px;
+        background: var(--surface-hover);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(7px) scale(.975);
+        transition:
+          opacity 150ms ease,
+          transform 240ms cubic-bezier(.22, 1, .36, 1),
+          visibility 0s linear 240ms;
+        visibility: hidden;
+        -webkit-app-region: no-drag;
+      }
+      .chat-composer:focus-within { border-color: var(--accent); }
+      .toolbar[data-mode="chat"] { overflow: hidden; }
+      .toolbar[data-mode="chat"] .toolbar-actions {
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-7px) scale(.975);
+        transition:
+          opacity 150ms ease,
+          transform 240ms cubic-bezier(.22, 1, .36, 1),
+          visibility 0s linear 240ms;
+        visibility: hidden;
+      }
+      .toolbar[data-mode="chat"] .chat-composer {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0) scale(1);
+        transition:
+          opacity 150ms ease,
+          transform 240ms cubic-bezier(.22, 1, .36, 1),
+          visibility 0s linear;
+        visibility: visible;
+      }
+      #chat-input {
+        min-width: 0;
+        height: 34px;
+        flex: 1;
+        padding: 0 6px;
+        border: 0;
+        outline: 0;
+        color: var(--text);
+        background: transparent;
+        font: inherit;
+      }
+      #chat-input::placeholder { color: var(--text-muted); }
+      .chat-cancel, .chat-send {
+        display: grid;
+        width: 34px;
+        height: 34px;
+        flex: 0 0 auto;
+        padding: 0;
+        border-radius: 50%;
+        place-items: center;
+      }
+      .chat-cancel { color: var(--text-muted); }
+      .chat-cancel:hover { color: var(--text); background: transparent; }
+      .chat-send { color: var(--window-bg); background: var(--text); }
+      .chat-send:hover { color: var(--window-bg); background: var(--text); opacity: .88; }
+      .chat-send:disabled {
+        color: var(--window-bg);
+        background: var(--text-muted);
+        cursor: default;
+        opacity: 1;
+      }
+      .chat-send:disabled:hover { color: var(--window-bg); background: var(--text-muted); opacity: 1; }
+      .chat-cancel svg { width: 14px; height: 14px; }
+      .chat-send svg { width: 18px; height: 18px; }
+      .chat-cancel svg, .chat-send svg, .tool-icon {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
       button {
         border: 0;
         border-radius: 8px;
@@ -277,6 +378,7 @@
         white-space: nowrap;
       }
       .tool-symbol { color: var(--tool-symbol); font-size: 13px; line-height: 1; }
+      .tool-icon { width: 15px; height: 15px; color: var(--tool-symbol); }
       .icon-button {
         position: absolute;
         z-index: 4;
@@ -305,13 +407,16 @@
         -webkit-app-region: no-drag;
       }
       .stop { color: var(--stop-text); }
-      .retry, .copy { display: none; }
+      .retry, .copy, .continue-chat { display: none; }
       .toolbar[data-state="completed"] .retry,
       .toolbar[data-state="failed"] .retry,
       .toolbar[data-state="cancelled"] .retry,
       .toolbar[data-state="completed"] .copy,
       .toolbar[data-state="failed"] .copy,
-      .toolbar[data-state="cancelled"] .copy { display: inline-flex; }
+      .toolbar[data-state="cancelled"] .copy,
+      .toolbar[data-state="completed"] .continue-chat,
+      .toolbar[data-state="failed"] .continue-chat,
+      .toolbar[data-state="cancelled"] .continue-chat { display: inline-flex; }
       .toolbar[data-state="completed"] .stop,
       .toolbar[data-state="failed"] .stop,
       .toolbar[data-state="cancelled"] .stop { display: none; }
@@ -331,24 +436,39 @@
     </style>
   </head>
   <body>
-    <section class="window">
+    <section id="window-surface" class="window" tabindex="-1">
       <header id="drag-handle" class="header"><span id="title">Instant LLM</span><span id="status" data-state="connecting" role="status">正在连接</span></header>
       <button id="close" class="icon-button" title="关闭并停止请求" aria-label="关闭并停止请求"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <div id="content"><details id="thinking" hidden><summary><span id="thinking-label">思考中</span></summary><div id="thinking-content"></div></details><div id="answer" aria-live="polite" aria-atomic="false"></div><div id="error" hidden role="alert"></div></div>
       <button id="jump" type="button">回到最新</button>
-      <footer id="toolbar" class="toolbar" data-state="connecting">
-        <div class="toolbar-primary">
-          <button id="stop" class="tool stop" type="button"><span class="tool-symbol" aria-hidden="true">■</span>停止</button>
-          <button id="retry" class="tool retry" type="button"><span class="tool-symbol" aria-hidden="true">↻</span>重试</button>
+      <footer id="toolbar" class="toolbar" data-state="connecting" data-mode="actions">
+        <div class="toolbar-actions">
+          <div class="toolbar-primary">
+            <button id="stop" class="tool stop" type="button"><span class="tool-symbol" aria-hidden="true">■</span>停止</button>
+            <button id="retry" class="tool retry" type="button"><span class="tool-symbol" aria-hidden="true">↻</span>重试</button>
+            <button id="continue-chat" class="tool continue-chat" type="button">
+              <svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3v-6a3 3 0 0 1-1-2.25V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3Z"/><path d="M7.5 9h8M7.5 13h5"/></svg>
+              对话
+            </button>
+          </div>
+          <div class="toolbar-secondary">
+            <button id="markdown-toggle" class="tool" type="button" aria-pressed="true"><span class="tool-symbol" aria-hidden="true">Aa</span>Markdown</button>
+            <button id="copy" class="tool copy" type="button">复制回答</button>
+            <button id="copy-full" class="tool copy" type="button">复制完整内容</button>
+          </div>
+          <button id="settings" class="settings" type="button" title="打开 API 设置" aria-label="打开 API 设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.42 1.42-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2v-.48A1.7 1.7 0 0 0 12.38 18a1.7 1.7 0 0 0-1.88.34l-.06.06-1.42-1.42.06-.06A1.7 1.7 0 0 0 9.42 15a1.7 1.7 0 0 0-1.56-1.03H7.4v-2h.46A1.7 1.7 0 0 0 9.42 11a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.42-1.42.06.06A1.7 1.7 0 0 0 12.38 8a1.7 1.7 0 0 0 1.03-1.56V6h2v.44A1.7 1.7 0 0 0 16.44 8a1.7 1.7 0 0 0 1.88-.34l.06-.06 1.42 1.42-.06.06A1.7 1.7 0 0 0 19.4 11a1.7 1.7 0 0 0 1.56 1.03h.44v2h-.44A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+          </button>
         </div>
-        <div class="toolbar-secondary">
-          <button id="markdown-toggle" class="tool" type="button" aria-pressed="true"><span class="tool-symbol" aria-hidden="true">Aa</span>Markdown</button>
-          <button id="copy" class="tool copy" type="button">复制回答</button>
-          <button id="copy-full" class="tool copy" type="button">复制完整内容</button>
-        </div>
-        <button id="settings" class="settings" type="button" title="打开 API 设置" aria-label="打开 API 设置">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.42 1.42-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2v-.48A1.7 1.7 0 0 0 12.38 18a1.7 1.7 0 0 0-1.88.34l-.06.06-1.42-1.42.06-.06A1.7 1.7 0 0 0 9.42 15a1.7 1.7 0 0 0-1.56-1.03H7.4v-2h.46A1.7 1.7 0 0 0 9.42 11a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.42-1.42.06.06A1.7 1.7 0 0 0 12.38 8a1.7 1.7 0 0 0 1.03-1.56V6h2v.44A1.7 1.7 0 0 0 16.44 8a1.7 1.7 0 0 0 1.88-.34l.06-.06 1.42 1.42-.06.06A1.7 1.7 0 0 0 19.4 11a1.7 1.7 0 0 0 1.56 1.03h.44v2h-.44A1.7 1.7 0 0 0 19.4 15Z"/></svg>
-        </button>
+        <form id="chat-composer" class="chat-composer">
+          <button id="chat-cancel" class="chat-cancel" type="button" title="取消对话" aria-label="取消对话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
+          </button>
+          <input id="chat-input" type="text" autocomplete="off" maxlength="10000" aria-label="继续当前对话" placeholder="继续当前对话…" />
+          <button id="chat-send" class="chat-send" type="submit" title="发送" aria-label="发送" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.5 10.5 12 5l5.5 5.5"/></svg>
+          </button>
+        </form>
       </footer>
       <span class="resize-grip" aria-hidden="true"></span>
     </section>
@@ -365,6 +485,7 @@
       let pendingDragPosition = null
       let dragFrame = 0
       const content = document.getElementById('content')
+      const windowSurface = document.getElementById('window-surface')
       const answer = document.getElementById('answer')
       const thinking = document.getElementById('thinking')
       const thinkingLabel = document.getElementById('thinking-label')
@@ -375,6 +496,11 @@
       const toolbar = document.getElementById('toolbar')
       const stop = document.getElementById('stop')
       const retry = document.getElementById('retry')
+      const continueChat = document.getElementById('continue-chat')
+      const chatComposer = document.getElementById('chat-composer')
+      const chatInput = document.getElementById('chat-input')
+      const chatCancel = document.getElementById('chat-cancel')
+      const chatSend = document.getElementById('chat-send')
       const settings = document.getElementById('settings')
       const close = document.getElementById('close')
       const markdownToggle = document.getElementById('markdown-toggle')
@@ -425,11 +551,31 @@
       function formatThinkingDuration(milliseconds) { const seconds = Math.max(0, Math.round(milliseconds / 1000)); const minutes = Math.floor(seconds / 60); const remainder = seconds % 60; return minutes ? minutes + 'm ' + remainder + 's' : seconds + 's' }
       function finishThinking() { const elapsed = thinkingDurationMs || (thinkingStartedAt ? Date.now() - thinkingStartedAt : 0); if (!elapsed) return; thinkingLabel.textContent = '思考了 ' + formatThinkingDuration(elapsed); thinkingStartedAt = 0 }
       function setStatus(next) { status.dataset.state = next.status || 'connecting'; toolbar.dataset.state = next.status || 'connecting'; status.textContent = next.message || '正在连接'; }
+      function syncChatSendState() { chatSend.disabled = !chatInput.value.trim() }
+      function closeChatComposer() { toolbar.dataset.mode = 'actions'; chatInput.value = ''; syncChatSendState() }
+      function openChatComposer() { toolbar.dataset.mode = 'chat'; syncChatSendState(); requestAnimationFrame(function () { chatInput.focus() }) }
+      function appendFollowUp(userText) {
+        const prefix = text.trim() ? '\n\n---\n\n' : ''
+        text += prefix + '**你：** ' + userText + '\n\n**Instant LLM：**\n\n'
+        thinkingText = ''
+        hasAnswerStarted = false
+        thinkingStartedAt = 0
+        thinkingDurationMs = 0
+        thinkingLabel.textContent = '思考中'
+        thinking.hidden = true
+        thinking.open = false
+        thinkingContent.textContent = ''
+        errorBox.hidden = true
+        errorBox.textContent = ''
+        updateAnswer()
+        scrollToLatest()
+      }
       function reset() { text = ''; thinkingText = ''; hasAnswerStarted = false; thinkingStartedAt = 0; thinkingDurationMs = 0; thinkingLabel.textContent = '思考中'; thinking.hidden = true; thinking.open = false; thinkingContent.textContent = ''; errorBox.hidden = true; errorBox.textContent = ''; updateAnswer(); setStatus({ status: 'connecting', message: '正在重试…' }) }
       content.addEventListener('scroll', function () { const atBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 28; if (!atBottom) { followOutput = false; jump.classList.add('visible') } else { followOutput = true; jump.classList.remove('visible') } })
       window.resultWindow.onResult(function (result) { title.textContent = result.title || 'Instant LLM'; text = result.content || ''; hasAnswerStarted = Boolean(text); if (hasAnswerStarted) thinking.open = false; updateAnswer() })
       window.resultWindow.onStatus(setStatus)
       window.resultWindow.onReset(reset)
+      window.resultWindow.onFollowUp(appendFollowUp)
       window.resultWindow.onThinking(function (chunk) { const firstThinkingChunk = !thinkingText; if (firstThinkingChunk) { thinkingStartedAt = Date.now(); thinkingLabel.textContent = '思考中' } thinkingText += chunk; thinking.hidden = false; if (firstThinkingChunk && !hasAnswerStarted) thinking.open = true; thinkingContent.textContent = thinkingText; if (followOutput) requestAnimationFrame(scrollToLatest) })
       window.resultWindow.onThinkingDuration(function (milliseconds) { thinkingDurationMs = Math.max(0, Number(milliseconds) || 0) })
       window.resultWindow.onChunk(function (chunk) { if (!hasAnswerStarted) { hasAnswerStarted = true; finishThinking(); thinking.open = false } text += chunk; scheduleAnswer() })
@@ -444,11 +590,23 @@
       copyFull.addEventListener('click', function () { const complete = thinkingText ? '推理过程：\n' + thinkingText + '\n\n回答：\n' + text : text; window.resultWindow.copyText(complete); copyFull.dataset.copied = 'true'; copyFull.textContent = '已复制'; setTimeout(function () { delete copyFull.dataset.copied; copyFull.textContent = '复制完整内容' }, 1300) })
       stop.addEventListener('click', function () { window.resultWindow.action('stop') })
       retry.addEventListener('click', function () { window.resultWindow.action('retry') })
+      continueChat.addEventListener('click', openChatComposer)
+      chatCancel.addEventListener('click', closeChatComposer)
+      chatInput.addEventListener('input', syncChatSendState)
+      chatInput.addEventListener('keydown', function (event) { if (event.key === 'Escape') { event.preventDefault(); closeChatComposer() } })
+      chatComposer.addEventListener('submit', function (event) {
+        event.preventDefault()
+        const content = chatInput.value.trim()
+        if (!content) { chatInput.focus(); return }
+        closeChatComposer()
+        window.resultWindow.action('continue', { content: content })
+      })
       settings.addEventListener('click', function () { window.resultWindow.action('open-settings') })
       function reportClose() { if (closeSent) return; closeSent = true; window.resultWindow.action('close', { size: { width: window.outerWidth, height: window.outerHeight } }) }
       close.addEventListener('click', function () { reportClose(); window.close() })
       window.addEventListener('beforeunload', reportClose)
       jump.addEventListener('click', scrollToLatest)
+      windowSurface.focus({ preventScroll: true })
     </script>
   </body>
 </html>

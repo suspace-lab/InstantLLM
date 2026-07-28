@@ -120,13 +120,22 @@ export class MathOrbitRenderer {
     this.reducedMotion = this.motionQuery.matches;
     this.motionQuery.addEventListener?.('change', this.onMotionPreference);
 
+    // A transparent BrowserWindow can move between displays without changing
+    // the canvas' CSS dimensions. ResizeObserver will not fire in that case,
+    // even though the device pixel ratio (and therefore the backing-store size)
+    // has changed.
+    this.onDisplayMetricsChange = () => {
+      this.watchDevicePixelRatio();
+      this.resize();
+    };
+    window.addEventListener('resize', this.onDisplayMetricsChange);
+    this.watchDevicePixelRatio();
+
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(this.canvas);
     } else {
       this.resizeObserver = null;
-      this.onWindowResize = () => this.resize();
-      window.addEventListener('resize', this.onWindowResize);
     }
 
     if (typeof IntersectionObserver !== 'undefined') {
@@ -153,6 +162,21 @@ export class MathOrbitRenderer {
     this.resize();
   }
 
+  watchDevicePixelRatio() {
+    if (this.dprQuery?.removeEventListener) {
+      this.dprQuery.removeEventListener('change', this.onDisplayMetricsChange);
+    } else {
+      this.dprQuery?.removeListener?.(this.onDisplayMetricsChange);
+    }
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    this.dprQuery = window.matchMedia?.(`(resolution: ${dpr}dppx)`) ?? null;
+    if (this.dprQuery?.addEventListener) {
+      this.dprQuery.addEventListener('change', this.onDisplayMetricsChange);
+    } else {
+      this.dprQuery?.addListener?.(this.onDisplayMetricsChange);
+    }
+  }
+
   setOptions(nextOptions = {}) {
     this.options = { ...this.options, ...nextOptions };
     this.resize();
@@ -161,9 +185,13 @@ export class MathOrbitRenderer {
   resize() {
     const cssWidth = this.canvas.clientWidth || this.options.size;
     const cssHeight = this.canvas.clientHeight || this.options.size;
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const width = Math.max(1, Math.round(cssWidth * dpr));
-    const height = Math.max(1, Math.round(cssHeight * dpr));
+    const deviceDpr = Math.max(1, window.devicePixelRatio || 1);
+    // The loader is only 32–56 CSS pixels wide, so 2x supersampling is cheap
+    // and noticeably smooths the silhouette and small orbit dots on large,
+    // high-density displays.
+    const renderScale = clamp(deviceDpr * 2, 2, 8);
+    const width = Math.max(1, Math.round(cssWidth * renderScale));
+    const height = Math.max(1, Math.round(cssHeight * renderScale));
 
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
@@ -172,7 +200,7 @@ export class MathOrbitRenderer {
 
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
-    this.dpr = dpr;
+    this.dpr = renderScale;
     this.drawAtPhase(this.reducedMotion ? 0.11 * TAU : this.currentPhase());
   }
 
@@ -288,7 +316,12 @@ export class MathOrbitRenderer {
     this.stop();
     this.resizeObserver?.disconnect();
     this.intersectionObserver?.disconnect();
-    if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('resize', this.onDisplayMetricsChange);
+    if (this.dprQuery?.removeEventListener) {
+      this.dprQuery.removeEventListener('change', this.onDisplayMetricsChange);
+    } else {
+      this.dprQuery?.removeListener?.(this.onDisplayMetricsChange);
+    }
     this.motionQuery.removeEventListener?.('change', this.onMotionPreference);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
   }
@@ -321,6 +354,7 @@ export class MathOrbitLoaderElement extends HTMLElementBase {
           display: block;
           width: 100%;
           height: 100%;
+          image-rendering: auto;
         }
       </style>
       <canvas part="canvas"></canvas>

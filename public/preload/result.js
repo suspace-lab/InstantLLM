@@ -10,6 +10,7 @@ window.resultWindow = {
   onError(callback) { ipcRenderer.on('instant-llm:error', (_event, message) => callback(message)) },
   onStatus(callback) { ipcRenderer.on('instant-llm:status', (_event, status) => callback(status)) },
   onReset(callback) { ipcRenderer.on('instant-llm:reset', () => callback()) },
+  onFollowUp(callback) { ipcRenderer.on('instant-llm:follow-up', (_event, content) => callback(content)) },
   copyText(text) { clipboard.writeText(String(text || '')) },
   action(type, data = {}) { window.utools?.sendToParent?.('instant-llm:result-action', { requestId, type, ...data }) }
 }

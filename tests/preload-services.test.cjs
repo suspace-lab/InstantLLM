@@ -8,7 +8,17 @@ const vm = require('node:vm')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'preload', 'services.js'), 'utf8')
 
-function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firstByteTimeout, dbStorageValues = new Map() } = {}) {
+function createPreload({
+  secureStorage = true,
+  utoolsCryptoStorage = false,
+  firstByteTimeout,
+  dbStorageValues = new Map(),
+  cloudState = 0,
+  aiModels = [{ id: 'utools-model', label: 'uTools Model', description: 'test model' }],
+  aiImplementation,
+  openDialogPath,
+  saveDialogPath
+} = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'instant-llm-services-'))
   const sentEvents = []
   const clipboard = []
@@ -17,6 +27,7 @@ function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firs
   const createdWindowStates = []
   const ipcListeners = new Map()
   const dispatchedEvents = []
+  const aiCalls = []
   let mainWindowShown = 0
   const cryptoValues = new Map()
   const utools = {
@@ -29,6 +40,32 @@ function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firs
       getItem: key => dbStorageValues.get(key),
       removeItem: key => dbStorageValues.delete(key)
     },
+    db: {
+      replicateStateFromCloud: () => cloudState
+    },
+    allAiModels: async () => aiModels,
+    ai(option, callback) {
+      aiCalls.push(option)
+      if (aiImplementation) return aiImplementation(option, callback)
+      let rejectCall
+      const call = new Promise((resolve, reject) => {
+        rejectCall = reject
+        queueMicrotask(() => {
+          callback?.({ role: 'assistant', reasoning_content: '先想' })
+          callback?.({ role: 'assistant', content: 'uTools 回答' })
+          resolve(callback ? undefined : { role: 'assistant', content: 'uTools 回答' })
+        })
+      })
+      call.abort = () => {
+        const error = new Error('aborted')
+        error.code = 'CANCELLED'
+        rejectCall(error)
+      }
+      return call
+    },
+    showOpenDialog: () => openDialogPath ? [openDialogPath] : undefined,
+    showSaveDialog: () => saveDialogPath,
+    redirectAiModelsSetting() {},
     createBrowserWindow(_url, _options, ready) {
       createdWindows.push(_url)
       createdWindowOptions.push(_options)
@@ -100,6 +137,7 @@ function createPreload({ secureStorage = true, utoolsCryptoStorage = false, firs
     createdWindowOptions,
     createdWindowStates,
     dispatchedEvents,
+    aiCalls,
     cryptoValues,
     dbStorageValues,
     userData,
@@ -119,6 +157,130 @@ test('floating-window appearance persists in uTools dbStorage across plugin sess
   assert.equal(nextSession.services.getFloatingThemePreference(), 'light')
   nextSession.services.setFloatingThemePreference('system')
   assert.equal(nextSession.services.getFloatingThemePreference(), 'system')
+})
+
+test('template and public API config persist in uTools cloud-synced storage', () => {
+  const sharedStorage = new Map()
+  const firstSession = createPreload({ dbStorageValues: sharedStorage })
+  const apis = [{ id: 'api-1', baseUrl: 'https://example.com/v1', model: 'demo' }]
+  const templates = [{ id: 'template-1', name: '摘要', apiId: 'api-1' }]
+
+  assert.equal(firstSession.services.setSyncedConfig('instant-llm/apis', apis), true)
+  assert.equal(firstSession.services.setSyncedConfig('instant-llm/templates', templates), true)
+  assert.equal(firstSession.services.setSyncedConfig('unrelated-key', 'blocked'), false)
+
+  const nextSession = createPreload({ dbStorageValues: sharedStorage })
+  assert.deepEqual(nextSession.services.getSyncedConfig('instant-llm/apis'), apis)
+  assert.deepEqual(nextSession.services.getSyncedConfig('instant-llm/templates'), templates)
+  assert.equal(nextSession.services.getSyncedConfig('unrelated-key'), undefined)
+})
+
+test('preload exposes cloud replication state and uTools AI models', async () => {
+  const preview = createPreload({ cloudState: 1 })
+  assert.equal(preview.services.cloudSyncState(), 1)
+  const models = await preview.services.getUtoolsAiModels()
+  assert.equal(models[0].id, 'utools-model')
+})
+
+test('uTools AI provider streams through the existing inline result contract', async () => {
+  const preview = createPreload()
+  const thinking = []
+  const content = []
+  const result = await preview.services.streamInline(
+    { id: 'utools-ai-1', providerId: 'utools-ai', model: 'utools-model' },
+    '系统提示',
+    '输入文本',
+    {},
+    {
+      onThinkingChunk: chunk => thinking.push(chunk),
+      onChunk: chunk => content.push(chunk)
+    }
+  )
+
+  assert.deepEqual(thinking, ['先想'])
+  assert.deepEqual(content, ['uTools 回答'])
+  assert.equal(result.thinking, '先想')
+  assert.equal(result.content, 'uTools 回答')
+  assert.equal(preview.aiCalls[0].model, 'utools-model')
+  assert.deepEqual(
+    Array.from(preview.aiCalls[0].messages, message => [message.role, message.content]),
+    [['system', '系统提示'], ['user', '输入文本']]
+  )
+})
+
+test('uTools AI provider reuses the floating result window pipeline', async () => {
+  const preview = createPreload()
+  const result = await preview.services.streamToFloating(
+    { id: 'utools-ai-floating', providerId: 'utools-ai', model: 'utools-model' },
+    '系统提示',
+    '输入文本',
+    'uTools AI 测试',
+    {}
+  )
+
+  assert.equal(result.content, 'uTools 回答')
+  assert.equal(result.thinking, '先想')
+  assert.equal(preview.createdWindows.length, 2)
+  assert.ok(preview.sentEvents.some(event => event.name === 'instant-llm:chunk' && event.content === 'uTools 回答'))
+})
+
+test('uTools AI provider rejects thinking-only responses as empty answers', async () => {
+  const preview = createPreload({
+    aiImplementation(_option, callback) {
+      const call = Promise.resolve().then(() => callback({ role: 'assistant', reasoning_content: '只有推理' }))
+      call.abort = () => {}
+      return call
+    }
+  })
+
+  await assert.rejects(
+    preview.services.streamInline(
+      { id: 'utools-ai-empty', providerId: 'utools-ai', model: 'utools-model' },
+      '系统提示',
+      '输入文本',
+      {}
+    ),
+    error => error.code === 'EMPTY_RESPONSE'
+  )
+})
+
+test('uTools AI provider enforces the first-byte timeout and aborts the host call', async () => {
+  let aborted = false
+  const preview = createPreload({
+    firstByteTimeout: 10,
+    aiImplementation() {
+      const call = new Promise(() => {})
+      call.abort = () => { aborted = true }
+      return call
+    }
+  })
+
+  await assert.rejects(
+    preview.services.streamInline(
+      { id: 'utools-ai-timeout', providerId: 'utools-ai', model: 'utools-model' },
+      '系统提示',
+      '输入文本',
+      {}
+    ),
+    error => error.code === 'FIRST_BYTE_TIMEOUT'
+  )
+  assert.equal(aborted, true)
+})
+
+test('native template import and export use uTools file dialogs', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'instant-llm-dialogs-'))
+  const importPath = path.join(folder, 'import.json')
+  const exportPath = path.join(folder, 'export.json')
+  fs.writeFileSync(importPath, '{"templates":[{"name":"摘要"}]}')
+  const preview = createPreload({ openDialogPath: importPath, saveDialogPath: exportPath })
+
+  const imported = preview.services.importTemplatesFile()
+  assert.equal(imported.path, importPath)
+  assert.match(imported.content, /摘要/)
+
+  const exported = preview.services.exportTemplatesFile('{"templates":[]}')
+  assert.equal(exported.path, exportPath)
+  assert.equal(fs.readFileSync(exportPath, 'utf8'), '{"templates":[]}')
 })
 
 function startMockServer() {
@@ -471,6 +633,40 @@ test('result-window stop and retry actions control the matching request', async 
   }
 })
 
+test('result-window continue action keeps the current conversation context', async () => {
+  const mock = await startMockServer()
+  try {
+    const preview = createPreload()
+    await preview.services.streamToFloating(
+      { baseUrl: mock.baseUrl + '/stream', model: 'demo', apiKey: '', headers: {} },
+      '系统提示',
+      '原始问题',
+      '续聊测试',
+      {}
+    )
+    const requestId = new URL(preview.createdWindows[0], 'http://localhost').searchParams.get('requestId')
+    preview.emitResultAction({ requestId, type: 'continue', content: '继续追问' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const requests = mock.requests.filter(request => request.path === '/stream/chat/completions')
+    assert.equal(requests.length, 2)
+    assert.deepEqual(
+      requests[1].body.messages.map(message => [message.role, message.content]),
+      [
+        ['system', '系统提示'],
+        ['user', '原始问题'],
+        ['assistant', '你好'],
+        ['user', '继续追问']
+      ]
+    )
+    assert.ok(preview.sentEvents.some(event => event.name === 'instant-llm:follow-up' && event.content === '继续追问'))
+    assert.equal(preview.createdWindows.length, 2)
+    assert.equal(preview.createdWindowStates[1].hidden, false)
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve))
+  }
+})
+
 test('result window restores a safe size and saves the user-adjusted size on close', async () => {
   const mock = await startMockServer()
   try {
@@ -514,7 +710,7 @@ test('secret storage never falls back to plaintext when encryption is unavailabl
   assert.doesNotMatch(fs.readFileSync(secretFile, 'utf8'), /secret-value/)
   assert.equal(fs.statSync(secretFile).mode & 0o777, 0o600)
 
-  const utoolsCrypto = createPreload({ secureStorage: false, utoolsCryptoStorage: true })
+  const utoolsCrypto = createPreload({ secureStorage: true, utoolsCryptoStorage: true })
   assert.equal(utoolsCrypto.services.secretStorageStatus().available, true)
   assert.equal(utoolsCrypto.services.secretStorageStatus().backend, 'utools-db-crypto')
   assert.equal(utoolsCrypto.services.setSecret('api-1', 'secret-value'), true)

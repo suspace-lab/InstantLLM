@@ -528,6 +528,8 @@ p { color: var(--text-secondary); line-height: 1.58; }
 .field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .field-error { margin: 5px 0 0; color: var(--danger); font-size: 11px; }
 .hint { margin: 7px 0 0; color: var(--text-muted); font-size: 11px; }
+.link-button { padding: 0 2px; color: var(--accent-strong); background: transparent; font-size: inherit; font-weight: 650; }
+.link-button:hover { color: var(--hover-text); background: transparent; text-decoration: underline; }
 .secret-input { gap: 8px; }
 .secret-input input { min-width: 0; }
 .secret-input .secondary { flex: 0 0 auto; margin-top: 7px; }

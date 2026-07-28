@@ -77,7 +77,7 @@ test('main workspace supports explicit light mode and system light preference', 
 
 test('every dropdown uses the custom below-only scrollable listbox', () => {
   assert.doesNotMatch(app, /<select\b/, 'native selects can reposition their popup above the control')
-  assert.equal((app.match(/<AppSelect\b/g) || []).length, 9)
+  assert.equal((app.match(/<AppSelect\b/g) || []).length, 11)
   assert.match(appSelect, /<Teleport to="body">/)
   assert.match(appSelect, /role="combobox"/)
   assert.match(appSelect, /role="listbox"/)

@@ -40,6 +40,11 @@ type ProviderPreset = {
   supports: Array<keyof InferenceParams>
   localHint?: string
 }
+type UtoolsAiModel = {
+  id: string
+  label: string
+  description?: string
+}
 type ConversationRecord = {
   id: string
   createdAt: string
@@ -67,6 +72,7 @@ type Confirmation = { title: string; message: string; confirmLabel: string; dang
 type ApiMigration = { source: ApiConfig; replacementId: string }
 
 const PROVIDER_PRESETS: ProviderPreset[] = [
+  { id: 'utools-ai', name: 'uTools AI', baseUrl: '', modelPlaceholder: '', authMode: 'none', supports: [] },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', modelPlaceholder: 'gpt-4o-mini', authMode: 'bearer', supports: ['temperature', 'topP', 'maxTokens'] },
   { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', modelPlaceholder: 'deepseek-chat', authMode: 'bearer', supports: ['temperature', 'topP', 'maxTokens'] },
   { id: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', modelPlaceholder: 'deepseek-ai/DeepSeek-V3', authMode: 'bearer', supports: ['temperature', 'topP', 'topK', 'maxTokens'] },
@@ -102,6 +108,7 @@ const STORAGE_HISTORY = 'instant-llm/conversation-history'
 const STORAGE_PREFERENCES = 'instant-llm/history-preferences'
 const STORAGE_FLOATING_THEME = 'instant-llm/floating-theme'
 const STORAGE_SCHEMA = 'instant-llm/schema-version'
+const SYNCED_STORAGE_KEYS = new Set([STORAGE_APIS, STORAGE_TEMPLATES, STORAGE_SCHEMA])
 const FEATURE_PREFIX = 'instant-llm-template-'
 const NEW_API = '__new_api__'
 const SCHEMA_VERSION = 2
@@ -168,6 +175,12 @@ const apiTestingIds = ref<string[]>([])
 const apiMigration = ref<ApiMigration | null>(null)
 const pendingLegacySecrets = ref<string[]>([])
 const reasoningEffortCustom = ref(false)
+const utoolsAiModels = ref<UtoolsAiModel[]>([])
+const utoolsAiModelsLoading = ref(false)
+let cloudBootstrapComplete = false
+let pendingCloudPersist = false
+let cloudBootstrapTimer: number | undefined
+let cloudWaitNoticeShown = false
 let toastTimer: number | undefined
 
 hydrateSecrets()
@@ -202,8 +215,12 @@ const historyTemplateSelectOptions = computed(() => [
 ])
 const templateApiSelectOptions = computed(() => [
   { value: '', label: '请选择 API' },
-  ...apis.value.map(api => ({ value: api.id, label: `${apiLabel(api)} · ${api.baseUrl}` })),
+  ...apis.value.map(api => ({ value: api.id, label: api.providerId === 'utools-ai' ? `${apiLabel(api)} · uTools AI` : `${apiLabel(api)} · ${api.baseUrl}` })),
   { value: NEW_API, label: '＋ 在此新建 API 接入' }
+])
+const utoolsAiModelSelectOptions = computed(() => [
+  { value: '', label: utoolsAiModelsLoading.value ? '正在读取模型…' : '请选择 uTools AI 模型' },
+  ...utoolsAiModels.value.map(model => ({ value: model.id, label: model.label || model.id }))
 ])
 const migrationApiSelectOptions = computed(() => [
   { value: '', label: '请选择 API' },
@@ -244,10 +261,30 @@ const reasoningEffortSelection = computed({
 
 function load<T>(key: string, fallback: T): T {
   try {
+    if (SYNCED_STORAGE_KEYS.has(key)) {
+      const syncedValue = window.services?.getSyncedConfig?.(key)
+      if (syncedValue !== undefined && syncedValue !== null) {
+        return typeof syncedValue === 'string' ? JSON.parse(syncedValue) : syncedValue as T
+      }
+    }
     const value = localStorage.getItem(key)
     return value ? JSON.parse(value) : fallback
   } catch {
     return fallback
+  }
+}
+
+function saveSynced(key: string, value: unknown) {
+  const serialized = JSON.stringify(value)
+  localStorage.setItem(key, serialized)
+  try {
+    if (!cloudBootstrapComplete && window.services?.cloudSyncState?.() === 1) {
+      pendingCloudPersist = true
+      return
+    }
+    window.services?.setSyncedConfig?.(key, value)
+  } catch {
+    // Browser-only development and older plugin versions keep using localStorage.
   }
 }
 
@@ -260,7 +297,7 @@ function normalizeApi(value: Partial<ApiConfig> | undefined): ApiConfig {
 }
 
 function sameApi(left: ApiConfig, right: ApiConfig) {
-  return left.baseUrl === right.baseUrl && left.apiKey === right.apiKey && left.model === right.model
+  return left.providerId === right.providerId && left.baseUrl === right.baseUrl && left.apiKey === right.apiKey && left.model === right.model
 }
 
 function normalizeApis(stored: Partial<ApiConfig>[], legacyTemplates: LegacyTemplate[], legacy: Partial<ApiConfig> | null) {
@@ -399,15 +436,69 @@ function hydrateSecrets() {
   pendingLegacySecrets.value = migrated.pending
 }
 
+function readSyncedOnly<T>(key: string): T | undefined {
+  try {
+    const value = window.services?.getSyncedConfig?.(key)
+    if (value === undefined || value === null) return undefined
+    return typeof value === 'string' ? JSON.parse(value) : value as T
+  } catch {
+    return undefined
+  }
+}
+
+function reloadSyncedConfiguration(showNotice = false) {
+  const syncedApis = readSyncedOnly<Partial<ApiConfig>[]>(STORAGE_APIS)
+  const syncedTemplates = readSyncedOnly<LegacyTemplate[]>(STORAGE_TEMPLATES)
+  if (!Array.isArray(syncedApis) && !Array.isArray(syncedTemplates)) return false
+
+  if (Array.isArray(syncedApis)) {
+    apis.value = normalizeApis(syncedApis, Array.isArray(syncedTemplates) ? syncedTemplates : [], null)
+    hydrateSecrets()
+    localStorage.setItem(STORAGE_APIS, JSON.stringify(syncedApis))
+  }
+  if (Array.isArray(syncedTemplates)) {
+    templates.value = normalizeTemplates(syncedTemplates, apis.value)
+    localStorage.setItem(STORAGE_TEMPLATES, JSON.stringify(syncedTemplates))
+  }
+  syncFeatures()
+  if (showNotice) notify('success', '已应用其他设备同步的模板和 API 配置。')
+  return true
+}
+
+async function bootstrapCloudConfiguration() {
+  if (cloudBootstrapComplete) return
+  let state = window.services?.cloudSyncState?.()
+  for (let attempt = 0; state === 1 && attempt < 50; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, 200))
+    if (cloudBootstrapComplete) return
+    state = window.services?.cloudSyncState?.()
+  }
+  if (state === 1) {
+    if (!cloudWaitNoticeShown) {
+      cloudWaitNoticeShown = true
+      notify('info', '正在等待 uTools 云端配置同步；完成后会自动刷新。')
+    }
+    cloudBootstrapTimer = window.setTimeout(() => { void bootstrapCloudConfiguration() }, 1000)
+    return
+  }
+  cloudBootstrapComplete = true
+  if (pendingCloudPersist) {
+    pendingCloudPersist = false
+    persist()
+    return
+  }
+  if (!reloadSyncedConfiguration()) persist()
+}
+
 function persist() {
   const persisted = prepareApiPersistence(apis.value, { readSecret, saveSecret, deleteSecret })
   pendingLegacySecrets.value = persisted.pending
   if (!persisted.pending.length) {
-    localStorage.setItem(STORAGE_APIS, JSON.stringify(persisted.publicApis))
+    saveSynced(STORAGE_APIS, persisted.publicApis)
     localStorage.removeItem(STORAGE_CONFIG)
-    localStorage.setItem(STORAGE_SCHEMA, String(SCHEMA_VERSION))
+    saveSynced(STORAGE_SCHEMA, SCHEMA_VERSION)
   }
-  localStorage.setItem(STORAGE_TEMPLATES, JSON.stringify(templates.value))
+  saveSynced(STORAGE_TEMPLATES, templates.value)
   localStorage.setItem(STORAGE_HISTORY, JSON.stringify(pruneHistory(history.value)))
   localStorage.setItem(STORAGE_PREFERENCES, JSON.stringify(preferences.value))
   updateFloatingTheme()
@@ -443,6 +534,28 @@ function providerFor(api: Pick<ApiConfig, 'providerId'> | null | undefined): Pro
   }
 }
 
+async function loadUtoolsAiModels(preferredApi?: ApiConfig | null) {
+  if (utoolsAiModelsLoading.value) return
+  utoolsAiModelsLoading.value = true
+  try {
+    const models = await window.services?.getUtoolsAiModels?.()
+    utoolsAiModels.value = Array.isArray(models) ? models.filter(model => model && typeof model.id === 'string') : []
+    if (preferredApi?.providerId === 'utools-ai' && !preferredApi.model && utoolsAiModels.value.length) {
+      preferredApi.model = utoolsAiModels.value[0].id
+    }
+  } catch (error) {
+    notify('error', error instanceof Error ? error.message : '无法读取 uTools AI 模型。')
+  } finally {
+    utoolsAiModelsLoading.value = false
+  }
+}
+
+function openUtoolsAiSettings() {
+  if (!window.services?.redirectAiModelsSetting?.()) {
+    notify('info', '请在 uTools 中配置 AI 模型。')
+  }
+}
+
 function apiLabel(api: ApiConfig | undefined) {
   if (!api) return '需要配置 API'
   return api.modelAlias.trim() || api.model || '未设置模型'
@@ -470,6 +583,11 @@ function applyProviderPreset(api: ApiConfig) {
   api.baseUrl = preset.baseUrl
   api.model = preset.modelPlaceholder
   if (preset.authMode === 'none') api.apiKey = ''
+  if (preset.id === 'utools-ai') {
+    api.headers = {}
+    apiHeadersText.value = ''
+    void loadUtoolsAiModels(api)
+  }
   testState.value = { kind: 'idle', message: '' }
 }
 
@@ -480,8 +598,8 @@ function trimBaseUrl(api: ApiConfig) {
 function validateApi(api: ApiConfig) {
   const errors: Record<string, string> = {}
   const provider = providerFor(api)
-  if (!api.baseUrl.trim()) errors.baseUrl = '请输入 API Base URL。'
-  else {
+  if (provider.id !== 'utools-ai' && !api.baseUrl.trim()) errors.baseUrl = '请输入 API Base URL。'
+  else if (provider.id !== 'utools-ai') {
     try {
       const url = new URL(api.baseUrl)
       if (!/^https?:$/.test(url.protocol)) errors.baseUrl = '地址必须使用 http 或 https 协议。'
@@ -533,6 +651,7 @@ function openApiEditor(api?: ApiConfig) {
   testState.value = { kind: 'idle', message: api?.lastTestedAt ? '上次测试：' + formatHistoryTime(api.lastTestedAt) : '' }
   showApiKey.value = false
   editorDirty.value = false
+  if (editingApi.value.providerId === 'utools-ai') void loadUtoolsAiModels(editingApi.value)
   nextTick(() => document.getElementById('api-provider')?.focus())
 }
 
@@ -893,6 +1012,19 @@ function resyncFeatures() {
   notify(window.utools ? 'success' : 'info', window.utools ? '已重新同步超级面板入口。' : '浏览器预览无法注册超级面板入口；将在 uTools 中自动同步。')
 }
 
+function configureTemplateHotkey(template: PromptTemplate) {
+  openMenu.value = ''
+  if (templates.value.filter(item => item.name === template.name).length > 1) {
+    notify('error', '存在同名模板，请先为“' + template.name + '”设置唯一名称再配置快捷键。')
+    return
+  }
+  if (!window.utools?.redirectHotKeySetting) {
+    notify('info', '请在 uTools 中为“' + template.name + '”设置全局快捷键。')
+    return
+  }
+  window.utools.redirectHotKeySetting(template.name, true)
+}
+
 function removeTemplate(template: PromptTemplate) {
   openMenu.value = ''
   openConfirmation({
@@ -1225,6 +1357,16 @@ function handleStandaloneDialogKeydown(event: KeyboardEvent, close: () => void) 
 
 function exportTemplates() {
   const payload = JSON.stringify({ schemaVersion: 2, exportedAt: new Date().toISOString(), templates: templates.value }, null, 2)
+  if (window.services?.exportTemplatesFile) {
+    try {
+      const result = window.services.exportTemplatesFile(payload)
+      if (!result?.cancelled) notify('success', '模板已导出到 ' + result.path + '；文件不包含 API Key 和会话历史。')
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : '模板导出失败。')
+    }
+    openMenu.value = ''
+    return
+  }
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
   link.download = 'instant-llm-templates.json'
@@ -1235,7 +1377,39 @@ function exportTemplates() {
 }
 
 function chooseImport() {
+  if (window.services?.importTemplatesFile) {
+    try {
+      const result = window.services.importTemplatesFile()
+      if (!result?.cancelled) applyImportedTemplateContent(String(result.content || ''))
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : '模板导入失败。')
+    }
+    return
+  }
   importInput.value?.click()
+}
+
+function applyImportedTemplateContent(content: string) {
+  try {
+    const parsed = JSON.parse(content || '{}')
+    const imported = Array.isArray(parsed) ? parsed : parsed.templates
+    if (!Array.isArray(imported)) throw new Error('文件中未找到模板列表。')
+    const added = imported.filter(item => item && typeof item === 'object').map(item => {
+      const template = item as Partial<PromptTemplate>
+      return {
+        id: createId(),
+        name: String(template.name || '导入模板').slice(0, 40),
+        systemPrompt: String(template.systemPrompt || ''),
+        apiId: getApi(String(template.apiId || '')) ? String(template.apiId) : apis.value[0]?.id || '',
+        inference: normalizeInference(template.inference as LegacyInferenceParams | undefined)
+      }
+    }).filter(template => template.systemPrompt)
+    templates.value.push(...added)
+    persist()
+    notify('success', '已导入 ' + added.length + ' 个模板。请检查它们关联的 API。')
+  } catch (error) {
+    notify('error', error instanceof Error ? '导入失败：' + error.message : '导入失败，请选择有效的模板文件。')
+  }
 }
 
 function importTemplates(event: Event) {
@@ -1244,33 +1418,12 @@ function importTemplates(event: Event) {
   input.value = ''
   if (!file) return
   const reader = new FileReader()
-  reader.onload = () => {
-    try {
-      const parsed = JSON.parse(String(reader.result || '{}'))
-      const imported = Array.isArray(parsed) ? parsed : parsed.templates
-      if (!Array.isArray(imported)) throw new Error('文件中未找到模板列表。')
-      const added = imported.filter(item => item && typeof item === 'object').map(item => {
-        const template = item as Partial<PromptTemplate>
-        return {
-          id: createId(),
-          name: String(template.name || '导入模板').slice(0, 40),
-          systemPrompt: String(template.systemPrompt || ''),
-          apiId: getApi(String(template.apiId || '')) ? String(template.apiId) : apis.value[0]?.id || '',
-          inference: normalizeInference(template.inference as LegacyInferenceParams | undefined)
-        }
-      }).filter(template => template.systemPrompt)
-      templates.value.push(...added)
-      persist()
-      notify('success', '已导入 ' + added.length + ' 个模板。请检查它们关联的 API。')
-    } catch (error) {
-      notify('error', error instanceof Error ? '导入失败：' + error.message : '导入失败，请选择有效的模板文件。')
-    }
-  }
+  reader.onload = () => applyImportedTemplateContent(String(reader.result || ''))
   reader.readAsText(file)
 }
 
 onMounted(() => {
-  persist()
+  void bootstrapCloudConfiguration()
   window.addEventListener('instant-llm:open-settings', openSettingsForApi)
   window.utools?.onPluginEnter((action: { code: string; payload?: unknown }) => {
     selectedText.value = typeof action.payload === 'string' ? action.payload : ''
@@ -1282,13 +1435,48 @@ onMounted(() => {
     }
     setView('templates')
   })
-  window.utools?.onPluginOut(() => {
-    window.services?.cancelActiveRequest?.()
+  window.utools?.onMainPush?.(() => {
+    return templates.value
+      .slice(0, 20)
+      .map(template => ({
+        icon: 'logo.png',
+        text: template.name,
+        title: '使用该模板处理当前文本',
+        templateId: template.id
+      }))
+  }, ({ payload, option }: { payload?: unknown; option?: { templateId?: string } }) => {
+    const template = templates.value.find(item => item.id === option?.templateId)
+    if (!template) return true
+    const text = typeof payload === 'string' ? payload : ''
+    if (text.trim()) {
+      selectedText.value = text
+      void runTemplate(template, text)
+      return false
+    }
+    setView('templates')
+    openTemplateEditor(template)
+    return true
+  })
+  window.utools?.onDbPull?.(() => {
+    cloudBootstrapComplete = true
+    window.clearTimeout(cloudBootstrapTimer)
+    if (pendingCloudPersist) {
+      pendingCloudPersist = false
+      persist()
+      return
+    }
+    reloadSyncedConfiguration(true)
+  })
+  window.utools?.onPluginOut((isKill: boolean) => {
+    // Hiding the main window is expected while a floating result window remains active.
+    // Only cancel requests when uTools is actually terminating the plugin process.
+    if (isKill) window.services?.cancelActiveRequest?.()
   })
 })
 
 onBeforeUnmount(() => {
   window.clearTimeout(toastTimer)
+  window.clearTimeout(cloudBootstrapTimer)
   window.removeEventListener('instant-llm:open-settings', openSettingsForApi)
 })
 </script>
@@ -1333,7 +1521,7 @@ onBeforeUnmount(() => {
 
     <section v-if="view === 'templates'" class="panel">
       <div class="section-heading">
-        <div><h2>你的模板</h2><p>保存后会自动出现在 uTools 的选中文本菜单中。</p></div>
+        <div><h2>你的模板</h2><p>启用 uTools 数据同步后会自动跨设备同步，并出现在选中文本菜单中。</p></div>
         <div class="heading-actions">
           <button class="secondary" @click="resyncFeatures">重新同步</button>
           <button class="secondary" @click="chooseImport">导入</button>
@@ -1374,19 +1562,19 @@ onBeforeUnmount(() => {
           <button class="primary compact" @click="openTemplateEditor(template)">编辑</button>
           <details class="action-menu" :open="openMenu === template.id" @toggle="openMenu = $event.currentTarget.open ? template.id : ''">
             <summary aria-label="模板更多操作">···</summary>
-            <div class="menu-popover"><button :disabled="isRunningTemplateId === template.id" @click="openMenu = ''; runTemplate(template)">{{ isRunningTemplateId === template.id ? '正在启动…' : (selectedText || trialText ? '运行' : '试跑') }}</button><button @click="copyTemplate(template)">复制模板</button><button :disabled="!canMoveTemplate(template, -1)" @click="moveTemplate(template, -1)">上移</button><button :disabled="!canMoveTemplate(template, 1)" @click="moveTemplate(template, 1)">下移</button><button class="danger-text" @click="removeTemplate(template)">删除</button></div>
+            <div class="menu-popover"><button :disabled="isRunningTemplateId === template.id" @click="openMenu = ''; runTemplate(template)">{{ isRunningTemplateId === template.id ? '正在启动…' : (selectedText || trialText ? '运行' : '试跑') }}</button><button @click="configureTemplateHotkey(template)">设置全局快捷键</button><button @click="copyTemplate(template)">复制模板</button><button :disabled="!canMoveTemplate(template, -1)" @click="moveTemplate(template, -1)">上移</button><button :disabled="!canMoveTemplate(template, 1)" @click="moveTemplate(template, 1)">下移</button><button class="danger-text" @click="removeTemplate(template)">删除</button></div>
           </details>
         </div>
       </article>
     </section>
 
     <section v-else-if="view === 'apis'" class="panel">
-      <div class="section-heading"><div><h2>API 端点</h2><p>连接信息可被多个模板复用；密钥独立加密保存于本机。</p></div></div>
+      <div class="section-heading"><div><h2>API 端点</h2><p>连接信息可被多个模板复用；密钥和自定义请求头优先通过 uTools 加密存储同步。</p></div></div>
       <p v-if="!hasSecureStorage" class="inline-alert warning">当前环境不支持系统加密存储。新密钥不会写入 localStorage；请在支持安全存储的 uTools 中保存。</p>
       <p v-if="pendingLegacySecrets.length" class="inline-alert warning">有 {{ pendingLegacySecrets.length }} 个旧密钥尚未迁移。原配置已保留，待安全存储可用后会自动迁移。</p>
       <div v-if="!apis.length" class="empty-state"><h2>还没有 API 端点</h2><p>支持 OpenAI-compatible 服务，以及无需密钥的 Ollama / LM Studio 本地服务。</p><button class="primary" @click="openApiEditor()">连接第一个模型</button></div>
       <article v-for="api in apis" :key="api.id" class="resource-card">
-        <div class="card-content"><div class="card-title-row"><h3>{{ apiLabel(api) }}</h3><span class="badge success" v-if="api.lastTestedAt">已测试</span><span class="badge warning" v-else-if="api.lastTestError">测试失败</span><span class="badge warning" v-else>未测试</span></div><p>{{ providerFor(api).name }} · {{ api.model }}</p><p class="resource-meta">{{ api.baseUrl }} · 被 {{ apiUsageCount(api.id) }} 个模板使用<span v-if="api.lastTestedAt"> · {{ formatHistoryTime(api.lastTestedAt) }}</span><span v-else-if="api.lastTestError"> · {{ api.lastTestError }}</span></p></div>
+        <div class="card-content"><div class="card-title-row"><h3>{{ apiLabel(api) }}</h3><span class="badge success" v-if="api.lastTestedAt">已测试</span><span class="badge warning" v-else-if="api.lastTestError">测试失败</span><span class="badge warning" v-else>未测试</span></div><p>{{ providerFor(api).name }} · {{ api.model }}</p><p class="resource-meta"><span v-if="api.providerId !== 'utools-ai'">{{ api.baseUrl }} · </span>被 {{ apiUsageCount(api.id) }} 个模板使用<span v-if="api.lastTestedAt"> · {{ formatHistoryTime(api.lastTestedAt) }}</span><span v-else-if="api.lastTestError"> · {{ api.lastTestError }}</span></p></div>
         <div class="card-actions"><button class="secondary compact" :disabled="apiTestingIds.includes(api.id)" @click="testSavedApi(api)">{{ apiTestingIds.includes(api.id) ? '测试中…' : '测试连接' }}</button><button class="primary compact" @click="openApiEditor(api)">编辑</button><details class="action-menu" :open="openMenu === 'api-' + api.id" @toggle="openMenu = $event.currentTarget.open ? 'api-' + api.id : ''"><summary :aria-label="apiLabel(api) + ' 更多操作'">···</summary><div class="menu-popover"><button @click="copyApi(api)">复制配置</button><button class="danger-text" @click="removeApi(api)">删除</button></div></details></div>
       </article>
     </section>
@@ -1409,15 +1597,16 @@ onBeforeUnmount(() => {
 
     <section v-if="editingApi" class="modal-backdrop" role="presentation" @click.self="requestCloseEditor('api')">
       <form class="editor" role="dialog" aria-modal="true" aria-labelledby="api-editor-title" :aria-hidden="confirmation ? 'true' : undefined" @submit.prevent="saveApi()" @input="editorDirty = true" @change="editorDirty = true" @keydown="handleEditorKeydown($event, 'api')">
-        <header class="editor-header"><div><h2 id="api-editor-title">{{ apis.some(api => api.id === editingApi?.id) ? '编辑 API' : '连接模型' }}</h2><p>支持 OpenAI Chat Completions 兼容接口。</p></div><button class="icon-button" type="button" aria-label="关闭 API 编辑器" @click="requestCloseEditor('api')">×</button></header>
+        <header class="editor-header"><div><h2 id="api-editor-title">{{ apis.some(api => api.id === editingApi?.id) ? '编辑 API' : '连接模型' }}</h2><p>支持 uTools AI 和 OpenAI Chat Completions 兼容接口。</p></div><button class="icon-button" type="button" aria-label="关闭 API 编辑器" @click="requestCloseEditor('api')">×</button></header>
         <div v-if="Object.keys(apiErrors).length" class="form-summary" role="alert">请修正标记的字段后再继续。</div>
         <label>服务商<AppSelect id="api-provider" v-model="editingApi.providerId" :options="PROVIDER_SELECT_OPTIONS" aria-label="服务商" @change="applyProviderPreset(editingApi)" /></label>
-        <label>API Base URL<input id="api-baseUrl" v-model="editingApi.baseUrl" :aria-invalid="Boolean(apiErrors.baseUrl)" aria-describedby="api-baseUrl-error" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(editingApi)" /></label><p v-if="apiErrors.baseUrl" id="api-baseUrl-error" class="field-error">{{ apiErrors.baseUrl }}</p>
+        <label v-if="editingApi.providerId !== 'utools-ai'">API Base URL<input id="api-baseUrl" v-model="editingApi.baseUrl" :aria-invalid="Boolean(apiErrors.baseUrl)" aria-describedby="api-baseUrl-error" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(editingApi)" /></label><p v-if="apiErrors.baseUrl" id="api-baseUrl-error" class="field-error">{{ apiErrors.baseUrl }}</p>
         <label v-if="providerFor(editingApi).authMode !== 'none'">API Key <span v-if="providerFor(editingApi).authMode === 'optional'" class="optional">（可选）</span><div class="secret-input"><input id="api-apiKey" v-model="editingApi.apiKey" :type="showApiKey ? 'text' : 'password'" :aria-invalid="Boolean(apiErrors.apiKey)" aria-describedby="api-apiKey-error" autocomplete="off" placeholder="sk-…" /><button type="button" class="secondary compact" @click="showApiKey = !showApiKey">{{ showApiKey ? '隐藏' : '显示' }}</button></div></label><p v-if="apiErrors.apiKey" id="api-apiKey-error" class="field-error">{{ apiErrors.apiKey }}</p>
         <p v-if="providerFor(editingApi).localHint" class="hint">{{ providerFor(editingApi).localHint }}</p>
-        <div class="field-row"><label>模型名称<input id="api-model" v-model="editingApi.model" :aria-invalid="Boolean(apiErrors.model)" aria-describedby="api-model-error" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="editingApi.modelAlias" :placeholder="editingApi.model || '默认模型名称'" /></label></div><p v-if="apiErrors.model" id="api-model-error" class="field-error">{{ apiErrors.model }}</p>
-        <details class="advanced-fields"><summary>高级 Header（可选）</summary><p>仅用于少数兼容服务的附加请求头。使用 JSON 对象；敏感值请优先放在 API Key 中。</p><label>请求 Header<textarea id="api-headers" v-model="apiHeadersText" :aria-invalid="Boolean(apiErrors.headers)" aria-describedby="api-headers-error" rows="3" placeholder='{ "X-Client": "Instant LLM" }'></textarea></label><p v-if="apiErrors.headers" id="api-headers-error" class="field-error">{{ apiErrors.headers }}</p></details>
-        <p class="hint">别名仅用于界面显示。密钥不进入 localStorage、模板导出或 UI 日志。</p>
+        <div class="field-row"><label v-if="editingApi.providerId === 'utools-ai'">uTools AI 模型<AppSelect id="api-model" v-model="editingApi.model" :options="utoolsAiModelSelectOptions" aria-label="uTools AI 模型" :aria-invalid="Boolean(apiErrors.model)" /></label><label v-else>模型名称<input id="api-model" v-model="editingApi.model" :aria-invalid="Boolean(apiErrors.model)" aria-describedby="api-model-error" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="editingApi.modelAlias" :placeholder="editingApi.model || '默认模型名称'" /></label></div><p v-if="apiErrors.model" id="api-model-error" class="field-error">{{ apiErrors.model }}</p>
+        <p v-if="editingApi.providerId === 'utools-ai'" class="hint">复用 uTools 已配置的 AI 模型，无需在插件中保存 API Key。<button class="link-button" type="button" @click="openUtoolsAiSettings">管理 uTools AI 模型</button></p>
+        <details v-if="editingApi.providerId !== 'utools-ai'" class="advanced-fields"><summary>高级 Header（可选）</summary><p>仅用于少数兼容服务的附加请求头。使用 JSON 对象；敏感值请优先放在 API Key 中。</p><label>请求 Header<textarea id="api-headers" v-model="apiHeadersText" :aria-invalid="Boolean(apiErrors.headers)" aria-describedby="api-headers-error" rows="3" placeholder='{ "X-Client": "Instant LLM" }'></textarea></label><p v-if="apiErrors.headers" id="api-headers-error" class="field-error">{{ apiErrors.headers }}</p></details>
+        <p class="hint">别名仅用于界面显示。密钥不进入 localStorage、模板导出或 UI 日志；支持时通过 uTools 加密存储同步。</p>
         <p v-if="testState.message" class="test-result" :class="testState.kind" role="status">{{ testState.message }}</p>
         <footer class="editor-footer"><button class="secondary" type="button" :disabled="testState.kind === 'loading'" @click="testApi">{{ testState.kind === 'loading' ? '测试中…' : '测试连接' }}</button><div><button class="secondary" type="button" @click="requestCloseEditor('api')">取消</button><button class="primary" type="submit">保存 API</button></div></footer>
       </form>
@@ -1431,8 +1620,8 @@ onBeforeUnmount(() => {
         <label>System Prompt<textarea id="template-systemPrompt" v-model="editingTemplate.systemPrompt" :aria-invalid="Boolean(templateErrors.systemPrompt)" aria-describedby="template-systemPrompt-error" rows="5" placeholder="你是一位… 请根据用户提供的文本…" /></label><p v-if="templateErrors.systemPrompt" id="template-systemPrompt-error" class="field-error">{{ templateErrors.systemPrompt }}</p>
         <div class="form-divider">调用 API</div>
         <label>选择 API<AppSelect id="template-apiId" v-model="editingTemplate.apiId" :options="templateApiSelectOptions" aria-label="选择 API" :aria-invalid="Boolean(templateErrors.apiId)" aria-describedby="template-apiId-error" @change="onTemplateApiChange" /></label><p v-if="templateErrors.apiId" id="template-apiId-error" class="field-error">{{ templateErrors.apiId }}</p>
-        <div v-if="inlineApi" class="inline-api"><div class="inline-heading">新 API 接入</div><label>服务商<AppSelect v-model="inlineApi.providerId" :options="PROVIDER_SELECT_OPTIONS" aria-label="新 API 服务商" @change="applyProviderPreset(inlineApi)" /></label><label>API Base URL<input id="inline-baseUrl" v-model="inlineApi.baseUrl" :aria-invalid="Boolean(inlineApiErrors.baseUrl)" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(inlineApi)" /></label><p v-if="inlineApiErrors.baseUrl" class="field-error">{{ inlineApiErrors.baseUrl }}</p><label v-if="providerFor(inlineApi).authMode !== 'none'">API Key <span v-if="providerFor(inlineApi).authMode === 'optional'" class="optional">（可选）</span><input id="inline-apiKey" v-model="inlineApi.apiKey" type="password" :aria-invalid="Boolean(inlineApiErrors.apiKey)" autocomplete="off" placeholder="sk-…" /></label><p v-if="inlineApiErrors.apiKey" class="field-error">{{ inlineApiErrors.apiKey }}</p><div class="field-row"><label>模型名称<input id="inline-model" v-model="inlineApi.model" :aria-invalid="Boolean(inlineApiErrors.model)" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="inlineApi.modelAlias" /></label></div><p v-if="inlineApiErrors.model" class="field-error">{{ inlineApiErrors.model }}</p></div>
-        <details class="advanced-fields"><summary>高级推理参数</summary><p>参数与当前模板绑定；留空时使用服务商默认值。字段名与 API 请求参数保持一致。</p><div class="field-row"><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('temperature')">temperature<input id="template-temperature" v-model.number="editingTemplate.inference.temperature" type="number" min="0" max="2" step="0.1" placeholder="0–2" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topP')">top_p<input id="template-topP" v-model.number="editingTemplate.inference.topP" type="number" min="0" max="1" step="0.05" placeholder="0–1" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topK')">top_k<input id="template-topK" v-model.number="editingTemplate.inference.topK" type="number" min="0" max="100" step="1" placeholder="0–100" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('maxTokens')">max_tokens<input id="template-maxTokens" v-model.number="editingTemplate.inference.maxTokens" type="number" min="1" max="128000" step="1" placeholder="例如 2048" /></label></div><label>reasoning_effort<AppSelect id="template-reasoningEffort" v-model="reasoningEffortSelection" :options="REASONING_EFFORT_SELECT_OPTIONS" aria-label="reasoning_effort" /></label><label v-if="reasoningEffortCustom">自定义 reasoning_effort<input id="template-reasoningEffort-custom" v-model="editingTemplate.inference.reasoningEffort" type="text" placeholder="输入 API 接受的参数值" autocomplete="off" /></label><p class="hint">选择 custom 后可自由输入当前模型接受的值。</p><button class="secondary compact" type="button" @click="resetInferenceParams">恢复服务商默认</button></details>
+        <div v-if="inlineApi" class="inline-api"><div class="inline-heading">新 API 接入</div><label>服务商<AppSelect v-model="inlineApi.providerId" :options="PROVIDER_SELECT_OPTIONS" aria-label="新 API 服务商" @change="applyProviderPreset(inlineApi)" /></label><label v-if="inlineApi.providerId !== 'utools-ai'">API Base URL<input id="inline-baseUrl" v-model="inlineApi.baseUrl" :aria-invalid="Boolean(inlineApiErrors.baseUrl)" placeholder="https://api.openai.com/v1" @blur="trimBaseUrl(inlineApi)" /></label><p v-if="inlineApiErrors.baseUrl" class="field-error">{{ inlineApiErrors.baseUrl }}</p><label v-if="providerFor(inlineApi).authMode !== 'none'">API Key <span v-if="providerFor(inlineApi).authMode === 'optional'" class="optional">（可选）</span><input id="inline-apiKey" v-model="inlineApi.apiKey" type="password" :aria-invalid="Boolean(inlineApiErrors.apiKey)" autocomplete="off" placeholder="sk-…" /></label><p v-if="inlineApiErrors.apiKey" class="field-error">{{ inlineApiErrors.apiKey }}</p><div class="field-row"><label v-if="inlineApi.providerId === 'utools-ai'">uTools AI 模型<AppSelect id="inline-model" v-model="inlineApi.model" :options="utoolsAiModelSelectOptions" aria-label="新 API 的 uTools AI 模型" /></label><label v-else>模型名称<input id="inline-model" v-model="inlineApi.model" :aria-invalid="Boolean(inlineApiErrors.model)" placeholder="实际调用的 model name" /></label><label>模型别名（可选）<input v-model="inlineApi.modelAlias" /></label></div><p v-if="inlineApiErrors.model" class="field-error">{{ inlineApiErrors.model }}</p></div>
+        <details v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.length" class="advanced-fields"><summary>高级推理参数</summary><p>参数与当前模板绑定；留空时使用服务商默认值。字段名与 API 请求参数保持一致。</p><div class="field-row"><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('temperature')">temperature<input id="template-temperature" v-model.number="editingTemplate.inference.temperature" type="number" min="0" max="2" step="0.1" placeholder="0–2" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topP')">top_p<input id="template-topP" v-model.number="editingTemplate.inference.topP" type="number" min="0" max="1" step="0.05" placeholder="0–1" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('topK')">top_k<input id="template-topK" v-model.number="editingTemplate.inference.topK" type="number" min="0" max="100" step="1" placeholder="0–100" /></label><label v-if="providerFor(editingTemplate.apiId === NEW_API ? inlineApi : getApi(editingTemplate.apiId)).supports.includes('maxTokens')">max_tokens<input id="template-maxTokens" v-model.number="editingTemplate.inference.maxTokens" type="number" min="1" max="128000" step="1" placeholder="例如 2048" /></label></div><label>reasoning_effort<AppSelect id="template-reasoningEffort" v-model="reasoningEffortSelection" :options="REASONING_EFFORT_SELECT_OPTIONS" aria-label="reasoning_effort" /></label><label v-if="reasoningEffortCustom">自定义 reasoning_effort<input id="template-reasoningEffort-custom" v-model="editingTemplate.inference.reasoningEffort" type="text" placeholder="输入 API 接受的参数值" autocomplete="off" /></label><p class="hint">选择 custom 后可自由输入当前模型接受的值。</p><button class="secondary compact" type="button" @click="resetInferenceParams">恢复服务商默认</button></details>
         <section class="template-trial">
           <div><strong>试跑模板</strong><p>使用当前编辑内容发起测试，不会自动保存模板。</p></div>
           <div class="template-trial-controls">

@@ -9,6 +9,7 @@
     {
       "code": "instant-llm",
       "explain": "配置 LLM 与管理选中文本处理模板",
+      "mainPush": true,
       "cmds": [
         "Instant LLM",
         "LLM 模板"

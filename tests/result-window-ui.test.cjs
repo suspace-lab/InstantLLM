@@ -25,6 +25,28 @@ test('floating result actions live in a full-width divided bottom bar', () => {
   assert.match(html, /id="settings" class="settings"/)
 })
 
+test('floating result toolbar can become an inline composer for continuing the conversation', () => {
+  assert.match(html, /id="continue-chat" class="tool continue-chat"/)
+  assert.match(html, /class="tool-icon"[\s\S]*?<path d="M20 15/)
+  assert.match(html, /id="chat-composer" class="chat-composer"/)
+  assert.match(html, /id="chat-input"[^>]*placeholder="继续当前对话…"/)
+  assert.match(html, /id="chat-cancel" class="chat-cancel"[^>]*aria-label="取消对话"/)
+  assert.match(html, /id="chat-send" class="chat-send"[^>]*aria-label="发送" disabled/)
+  assert.doesNotMatch(html, /class="chat-(?:cancel|send)"[^>]*>取消|class="chat-(?:cancel|send)"[^>]*>发送/)
+  assert.match(html, /\.chat-composer\s*\{[\s\S]*?border-radius:\s*21px;[\s\S]*?background:\s*var\(--surface-hover\)/)
+  assert.match(html, /\.chat-send\s*\{[\s\S]*?border-radius:\s*50%[\s\S]*?background:\s*var\(--text\)/)
+  assert.match(html, /\.chat-send:disabled\s*\{[\s\S]*?background:\s*var\(--text-muted\)[\s\S]*?cursor:\s*default/)
+  assert.match(html, /function syncChatSendState\(\) \{ chatSend\.disabled = !chatInput\.value\.trim\(\) \}/)
+  assert.match(html, /chatInput\.addEventListener\('input', syncChatSendState\)/)
+  assert.match(html, /\.toolbar-actions\s*\{[\s\S]*?opacity:\s*1;[\s\S]*?transform:\s*translateY\(0\) scale\(1\)[\s\S]*?240ms cubic-bezier/)
+  assert.match(html, /\.chat-composer\s*\{[\s\S]*?opacity:\s*0;[\s\S]*?transform:\s*translateY\(7px\) scale\(\.975\)/)
+  assert.match(html, /\.toolbar\[data-mode="chat"\] \.toolbar-actions\s*\{[\s\S]*?opacity:\s*0;[\s\S]*?translateY\(-7px\) scale\(\.975\)/)
+  assert.match(html, /\.toolbar\[data-mode="chat"\] \.chat-composer\s*\{[\s\S]*?opacity:\s*1;[\s\S]*?translateY\(0\) scale\(1\)/)
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\) \{ \* \{ transition: none !important; \} \}/)
+  assert.match(html, /window\.resultWindow\.action\('continue', \{ content: content \}\)/)
+  assert.match(html, /window\.resultWindow\.onFollowUp\(appendFollowUp\)/)
+})
+
 test('floating windows support explicit light mode and system color preference', () => {
   assert.match(html, /:root\[data-theme="light"\][\s\S]*?--window-bg:\s*#fbfbfa[\s\S]*?--window-border:\s*#c9c8c6/)
   assert.match(html, /@media \(prefers-color-scheme: light\)[\s\S]*?:root\[data-theme="system"\]/)
@@ -40,6 +62,13 @@ test('loader token capsule shadow stays inside the transparent loading window', 
   assert.doesNotMatch(loadingHtml, /#thinking-count\s*\{[\s\S]*?0 4px 10px var\(--loader-shadow\)/)
 })
 
+test('orbit loader stays sharp across high-DPI displays', () => {
+  assert.match(orbitLoader, /const renderScale = clamp\(deviceDpr \* 2, 2, 8\)/)
+  assert.match(orbitLoader, /window\.addEventListener\('resize', this\.onDisplayMetricsChange\)/)
+  assert.match(orbitLoader, /matchMedia\?\.\(`\(resolution: \$\{dpr\}dppx\)`\)/)
+  assert.doesNotMatch(loadingHtml, /transform:\s*translateZ\(0\)/)
+})
+
 test('app exposes persisted dark, light, and system floating-window appearance settings with dark default', () => {
   assert.match(app, /STORAGE_FLOATING_THEME = 'instant-llm\/floating-theme'/)
   assert.match(app, /readFloatingThemePreference\(\)/)
@@ -53,6 +82,17 @@ test('app exposes persisted dark, light, and system floating-window appearance s
   assert.match(app, /aria-label="跟随系统"[\s\S]*?selectFloatingTheme\('system'\)/)
   assert.match(app, /class="appearance-indicator"/)
   assert.match(app, /streamToFloating\?\.\(api, template\.systemPrompt, text, template\.name, template\.inference, floatingTheme\.value\)/)
+})
+
+test('hiding the uTools main window keeps floating requests alive', () => {
+  assert.match(app, /onPluginOut\(\(isKill: boolean\) => \{[\s\S]*?if \(isKill\) window\.services\?\.cancelActiveRequest\?\.\(\)/)
+  assert.doesNotMatch(app, /onPluginOut\(\(\) => \{[\s\S]*?cancelActiveRequest/)
+})
+
+test('floating result window starts on its surface instead of the close button', () => {
+  assert.match(html, /id="window-surface" class="window" tabindex="-1"/)
+  assert.match(html, /windowSurface\.focus\(\{ preventScroll: true \}\)/)
+  assert.doesNotMatch(html, /id="close"[^>]*tabindex="-1"/)
 })
 
 test('floating result exposes a drag region and a resize affordance', () => {
@@ -78,5 +118,5 @@ test('thinking label reports active and elapsed states while copy has no shortcu
   assert.match(html, /window\.resultWindow\.onThinkingDuration/)
   assert.match(html, /minutes \+ 'm ' \+ remainder \+ 's'/)
   assert.doesNotMatch(html, /⌘C/)
-  assert.doesNotMatch(html, /addEventListener\(['"]key(?:down|press|up)/)
+  assert.doesNotMatch(html, /(?:document|window)\.addEventListener\(['"]key(?:down|press|up)/)
 })
