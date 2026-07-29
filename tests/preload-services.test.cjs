@@ -170,9 +170,28 @@ test('template and public API config persist in uTools cloud-synced storage', ()
   assert.equal(firstSession.services.setSyncedConfig('unrelated-key', 'blocked'), false)
 
   const nextSession = createPreload({ dbStorageValues: sharedStorage })
-  assert.deepEqual(nextSession.services.getSyncedConfig('instant-llm/apis'), apis)
-  assert.deepEqual(nextSession.services.getSyncedConfig('instant-llm/templates'), templates)
+  assert.equal(JSON.stringify(nextSession.services.getSyncedConfig('instant-llm/apis')), JSON.stringify(apis))
+  assert.equal(JSON.stringify(nextSession.services.getSyncedConfig('instant-llm/templates')), JSON.stringify(templates))
   assert.equal(nextSession.services.getSyncedConfig('unrelated-key'), undefined)
+})
+
+test('cloud-synced structured config is detached from reactive-style proxy values', () => {
+  const preview = createPreload()
+  const source = [{ id: 'template-1', name: '摘要', inference: { temperature: 0.2 } }]
+  const proxied = new Proxy(source, {})
+
+  assert.throws(() => structuredClone(proxied), { name: 'DataCloneError' })
+  assert.equal(preview.services.setSyncedConfig('instant-llm/templates', proxied), true)
+
+  const stored = preview.dbStorageValues.get('instant-llm/templates')
+  assert.equal(JSON.stringify(stored), JSON.stringify(source))
+  assert.notEqual(stored, proxied)
+  assert.notEqual(stored[0], source[0])
+
+  source[0].name = '已修改'
+  source[0].inference.temperature = 0.9
+  assert.equal(stored[0].name, '摘要')
+  assert.equal(stored[0].inference.temperature, 0.2)
 })
 
 test('preload exposes cloud replication state and uTools AI models', async () => {
@@ -481,6 +500,7 @@ test('streaming requests show only the orbit loader until the first answer token
     assert.equal(new URL(preview.createdWindows[0], 'http://localhost').searchParams.get('theme'), 'light')
     assert.equal(preview.createdWindowStates[0].shown, true)
     assert.equal(preview.createdWindowStates[0].closed, false)
+    assert.equal(preview.createdWindowOptions[0].webPreferences.backgroundThrottling, false)
 
     const result = await pending
     assert.equal(result.content, '稍后')

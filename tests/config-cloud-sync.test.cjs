@@ -7,11 +7,14 @@ const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.vue'), 'utf8'
 const preload = fs.readFileSync(path.join(__dirname, '..', 'public', 'preload', 'services.js'), 'utf8')
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'plugin.json'), 'utf8'))
 
-test('templates and public API config prefer uTools synced storage with local migration fallback', () => {
+test('templates and public API config merge uTools synced storage with local records', () => {
   assert.match(app, /SYNCED_STORAGE_KEYS = new Set\(\[STORAGE_APIS, STORAGE_TEMPLATES, STORAGE_SCHEMA\]\)/)
   assert.match(app, /getSyncedConfig\?\.\(key\)/)
   assert.match(app, /setSyncedConfig\?\.\(key, value\)/)
   assert.match(app, /const value = localStorage\.getItem\(key\)/)
+  assert.match(app, /mergeSyncRecords\(localValue, parsed\)/)
+  assert.match(app, /saveSynced\(STORAGE_APIS, \[\.\.\.persisted\.publicApis, \.\.\.apiTombstones\]\)/)
+  assert.match(app, /saveSynced\(STORAGE_TEMPLATES, \[\.\.\.templates\.value, \.\.\.templateTombstones\]\)/)
   assert.match(preload, /SYNCED_CONFIG_KEYS = new Set\(\[[\s\S]*?'instant-llm\/apis'[\s\S]*?'instant-llm\/templates'/)
 })
 

@@ -2,8 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppSelect from './components/AppSelect.vue'
 import { headersSecretId, migrateApiCredentials, prepareApiPersistence } from './domain/secure-api-state'
+import { createTombstone, mergeSyncRecords, splitSyncRecords } from './domain/sync-records'
 
 type AuthMode = 'bearer' | 'optional' | 'none'
+type SyncMetadata = {
+  updatedAt?: string
+  deletedAt?: string
+}
+type SyncTombstone = SyncMetadata & { id: string }
 type ApiConfig = {
   id: string
   providerId: string
@@ -14,7 +20,7 @@ type ApiConfig = {
   headers?: Record<string, string>
   lastTestedAt?: string
   lastTestError?: string
-}
+} & SyncMetadata
 type InferenceParams = {
   temperature?: number
   topP?: number
@@ -29,7 +35,7 @@ type PromptTemplate = {
   systemPrompt: string
   apiId: string
   inference: InferenceParams
-}
+} & SyncMetadata
 type LegacyTemplate = Omit<Partial<PromptTemplate>, 'inference'> & { inference?: LegacyInferenceParams; api?: Partial<ApiConfig> }
 type ProviderPreset = {
   id: string
@@ -111,7 +117,7 @@ const STORAGE_SCHEMA = 'instant-llm/schema-version'
 const SYNCED_STORAGE_KEYS = new Set([STORAGE_APIS, STORAGE_TEMPLATES, STORAGE_SCHEMA])
 const FEATURE_PREFIX = 'instant-llm-template-'
 const NEW_API = '__new_api__'
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 const REASONING_EFFORT_OPTIONS = ['none', 'minimal', 'low', 'medium', 'high']
 const PROVIDER_SELECT_OPTIONS = [
   { value: '', label: '自定义 / 其他兼容服务' },
@@ -129,8 +135,14 @@ const REASONING_EFFORT_SELECT_OPTIONS = [
   { value: 'custom', label: 'custom' }
 ]
 
-const rawTemplates = load<LegacyTemplate[]>(STORAGE_TEMPLATES, [])
-const storedApis = load<Partial<ApiConfig>[]>(STORAGE_APIS, [])
+const rawTemplateRecords = load<LegacyTemplate[]>(STORAGE_TEMPLATES, [])
+const storedApiRecords = load<Partial<ApiConfig>[]>(STORAGE_APIS, [])
+const initialTemplateRecords = splitSyncRecords(rawTemplateRecords)
+const initialApiRecords = splitSyncRecords(storedApiRecords)
+const rawTemplates = initialTemplateRecords.active as LegacyTemplate[]
+const storedApis = initialApiRecords.active as Partial<ApiConfig>[]
+let templateTombstones = initialTemplateRecords.tombstones as SyncTombstone[]
+let apiTombstones = initialApiRecords.tombstones as SyncTombstone[]
 const legacyConfig = load<Partial<ApiConfig> | null>(STORAGE_CONFIG, null)
 const apis = ref<ApiConfig[]>(normalizeApis(storedApis, rawTemplates, legacyConfig))
 const templates = ref<PromptTemplate[]>(normalizeTemplates(rawTemplates, apis.value))
@@ -259,18 +271,32 @@ const reasoningEffortSelection = computed({
   }
 })
 
-function load<T>(key: string, fallback: T): T {
+function loadLocal<T>(key: string, fallback: T): T {
   try {
-    if (SYNCED_STORAGE_KEYS.has(key)) {
-      const syncedValue = window.services?.getSyncedConfig?.(key)
-      if (syncedValue !== undefined && syncedValue !== null) {
-        return typeof syncedValue === 'string' ? JSON.parse(syncedValue) : syncedValue as T
-      }
-    }
     const value = localStorage.getItem(key)
     return value ? JSON.parse(value) : fallback
   } catch {
     return fallback
+  }
+}
+
+function load<T>(key: string, fallback: T): T {
+  const localValue = loadLocal(key, fallback)
+  if (!SYNCED_STORAGE_KEYS.has(key)) return localValue
+  try {
+    const syncedValue = window.services?.getSyncedConfig?.(key)
+    if (syncedValue === undefined || syncedValue === null) return localValue
+    const parsed = typeof syncedValue === 'string' ? JSON.parse(syncedValue) : syncedValue as T
+    if (
+      (key === STORAGE_APIS || key === STORAGE_TEMPLATES)
+      && Array.isArray(localValue)
+      && Array.isArray(parsed)
+    ) {
+      return mergeSyncRecords(localValue, parsed) as T
+    }
+    return parsed
+  } catch {
+    return localValue
   }
 }
 
@@ -290,6 +316,10 @@ function saveSynced(key: string, value: unknown) {
 
 function createId() {
   return globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(16).slice(2)
+}
+
+function nowIso() {
+  return new Date().toISOString()
 }
 
 function normalizeApi(value: Partial<ApiConfig> | undefined): ApiConfig {
@@ -332,7 +362,8 @@ function normalizeTemplates(items: LegacyTemplate[], apiList: ApiConfig[]) {
     name: item.name || '未命名模板',
     systemPrompt: item.systemPrompt || '',
     apiId: item.apiId || findLegacyApiId(item.api) || apiList[0]?.id || '',
-    inference: normalizeInference(item.inference)
+    inference: normalizeInference(item.inference),
+    updatedAt: item.updatedAt
   }))
 }
 
@@ -451,17 +482,28 @@ function reloadSyncedConfiguration(showNotice = false) {
   const syncedTemplates = readSyncedOnly<LegacyTemplate[]>(STORAGE_TEMPLATES)
   if (!Array.isArray(syncedApis) && !Array.isArray(syncedTemplates)) return false
 
+  const mergedTemplateRecords = Array.isArray(syncedTemplates)
+    ? mergeSyncRecords([...templates.value, ...templateTombstones], syncedTemplates)
+    : [...templates.value, ...templateTombstones]
+  const templateRecords = splitSyncRecords(mergedTemplateRecords)
+  templateTombstones = templateRecords.tombstones as SyncTombstone[]
+
   if (Array.isArray(syncedApis)) {
-    apis.value = normalizeApis(syncedApis, Array.isArray(syncedTemplates) ? syncedTemplates : [], null)
+    const mergedApiRecords = mergeSyncRecords([...apis.value, ...apiTombstones], syncedApis)
+    const apiRecords = splitSyncRecords(mergedApiRecords)
+    apiTombstones = apiRecords.tombstones as SyncTombstone[]
+    apis.value = normalizeApis(
+      apiRecords.active as Partial<ApiConfig>[],
+      templateRecords.active as LegacyTemplate[],
+      null
+    )
     hydrateSecrets()
-    localStorage.setItem(STORAGE_APIS, JSON.stringify(syncedApis))
   }
   if (Array.isArray(syncedTemplates)) {
-    templates.value = normalizeTemplates(syncedTemplates, apis.value)
-    localStorage.setItem(STORAGE_TEMPLATES, JSON.stringify(syncedTemplates))
+    templates.value = normalizeTemplates(templateRecords.active as LegacyTemplate[], apis.value)
   }
   syncFeatures()
-  if (showNotice) notify('success', '已应用其他设备同步的模板和 API 配置。')
+  if (showNotice) notify('success', '已合并其他设备同步的模板和 API 配置。')
   return true
 }
 
@@ -482,23 +524,21 @@ async function bootstrapCloudConfiguration() {
     return
   }
   cloudBootstrapComplete = true
-  if (pendingCloudPersist) {
-    pendingCloudPersist = false
-    persist()
-    return
-  }
-  if (!reloadSyncedConfiguration()) persist()
+  pendingCloudPersist = false
+  reloadSyncedConfiguration()
+  // Re-save the merged result so local-only and cloud-only records converge.
+  persist()
 }
 
 function persist() {
   const persisted = prepareApiPersistence(apis.value, { readSecret, saveSecret, deleteSecret })
   pendingLegacySecrets.value = persisted.pending
   if (!persisted.pending.length) {
-    saveSynced(STORAGE_APIS, persisted.publicApis)
+    saveSynced(STORAGE_APIS, [...persisted.publicApis, ...apiTombstones])
     localStorage.removeItem(STORAGE_CONFIG)
     saveSynced(STORAGE_SCHEMA, SCHEMA_VERSION)
   }
-  saveSynced(STORAGE_TEMPLATES, templates.value)
+  saveSynced(STORAGE_TEMPLATES, [...templates.value, ...templateTombstones])
   localStorage.setItem(STORAGE_HISTORY, JSON.stringify(pruneHistory(history.value)))
   localStorage.setItem(STORAGE_PREFERENCES, JSON.stringify(preferences.value))
   updateFloatingTheme()
@@ -676,10 +716,11 @@ function saveApi() {
     focusFirstError(apiErrors.value, 'api-')
     return false
   }
-  const saved = normalizeApi({ ...draft, lastTestedAt: '', lastTestError: '' })
+  const saved = normalizeApi({ ...draft, lastTestedAt: '', lastTestError: '', updatedAt: nowIso(), deletedAt: undefined })
   const previousApis = apis.value.map(api => ({ ...api, headers: { ...api.headers } }))
   if (apis.value.some(api => api.id === saved.id)) apis.value = apis.value.map(api => api.id === saved.id ? saved : api)
   else apis.value.push(saved)
+  apiTombstones = apiTombstones.filter(item => item.id !== saved.id)
   if (!persist()) {
     apis.value = previousApis
     apiErrors.value.apiKey = '密钥尚未迁移完成；原有本地配置已保留，未覆盖。'
@@ -719,12 +760,12 @@ async function testSavedApi(api: ApiConfig) {
   apiTestingIds.value = [...apiTestingIds.value, api.id]
   try {
     const result = await window.services?.testConnection?.(api)
-    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestedAt: new Date().toISOString(), lastTestError: '' } : item)
+    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestedAt: nowIso(), lastTestError: '', updatedAt: nowIso() } : item)
     persist()
     notify('success', result?.message || '“' + apiLabel(api) + '”连接成功。')
   } catch (error) {
     const message = error instanceof Error ? error.message : '连接失败，请检查 API 配置。'
-    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestedAt: '', lastTestError: message } : item)
+    apis.value = apis.value.map(item => item.id === api.id ? { ...item, lastTestedAt: '', lastTestError: message, updatedAt: nowIso() } : item)
     persist()
     notify('error', message)
   } finally {
@@ -739,7 +780,9 @@ function copyApi(api: ApiConfig) {
     headers: { ...api.headers },
     modelAlias: (api.modelAlias || api.model) + '（副本）',
     lastTestedAt: undefined,
-    lastTestError: ''
+    lastTestError: '',
+    updatedAt: nowIso(),
+    deletedAt: undefined
   })
   if (duplicate.apiKey && !saveSecret(duplicate.id, duplicate.apiKey)) {
     notify('error', '无法安全复制 API Key；原 API 未改动。')
@@ -801,7 +844,7 @@ function removeApi(api: ApiConfig) {
   }
   openConfirmation({
     title: '删除 API？',
-    message: '“' + apiLabel(api) + '”将从本机配置中移除。',
+    message: '“' + apiLabel(api) + '”将从所有同步设备的配置中移除。',
     confirmLabel: '删除 API',
     danger: true,
     action: () => deleteApiWithUndo(api)
@@ -812,13 +855,15 @@ function deleteApiWithUndo(api: ApiConfig) {
   const index = apis.value.findIndex(item => item.id === api.id)
   if (index < 0) return
   apis.value = apis.value.filter(item => item.id !== api.id)
+  apiTombstones = mergeSyncRecords(apiTombstones, [createTombstone(api.id)]) as SyncTombstone[]
   deleteSecret(api.id)
   deleteSecret(headersSecretId(api.id))
   persist()
   notify('success', 'API 已删除。', {
     actionLabel: '撤销',
     action: () => {
-      apis.value.splice(index, 0, api)
+      apiTombstones = apiTombstones.filter(item => item.id !== api.id)
+      apis.value.splice(index, 0, { ...api, updatedAt: nowIso(), deletedAt: undefined })
       if (api.apiKey) saveSecret(api.id, api.apiKey)
       if (Object.keys(api.headers || {}).length) saveSecret(headersSecretId(api.id), JSON.stringify(api.headers))
       persist()
@@ -836,15 +881,18 @@ function migrateApiReferences() {
     return
   }
   const affectedIds = templates.value.filter(template => template.apiId === migration.source.id).map(template => template.id)
-  templates.value = templates.value.map(template => affectedIds.includes(template.id) ? { ...template, apiId: replacement.id } : template)
+  const migrationTimestamp = nowIso()
+  templates.value = templates.value.map(template => affectedIds.includes(template.id) ? { ...template, apiId: replacement.id, updatedAt: migrationTimestamp } : template)
   apiMigration.value = null
   deleteApiWithUndo(migration.source)
   notify('success', '已将受影响模板迁移到“' + apiLabel(replacement) + '”。', {
     actionLabel: '撤销迁移',
     action: () => {
-      templates.value = templates.value.map(template => affectedIds.includes(template.id) ? { ...template, apiId: migration.source.id } : template)
+      const undoTimestamp = nowIso()
+      templates.value = templates.value.map(template => affectedIds.includes(template.id) ? { ...template, apiId: migration.source.id, updatedAt: undoTimestamp } : template)
       if (!apis.value.some(api => api.id === migration.source.id)) {
-        apis.value.push(migration.source)
+        apiTombstones = apiTombstones.filter(item => item.id !== migration.source.id)
+        apis.value.push({ ...migration.source, updatedAt: undoTimestamp, deletedAt: undefined })
         if (migration.source.apiKey) saveSecret(migration.source.id, migration.source.apiKey)
         if (Object.keys(migration.source.headers || {}).length) saveSecret(headersSecretId(migration.source.id), JSON.stringify(migration.source.headers))
       }
@@ -961,7 +1009,7 @@ function saveTemplate() {
     return false
   }
   if (draft.apiId === NEW_API && inlineApi.value) {
-    const savedApi = normalizeApi(inlineApi.value)
+    const savedApi = normalizeApi({ ...inlineApi.value, updatedAt: nowIso(), deletedAt: undefined })
     if (savedApi.apiKey && !saveSecret(savedApi.id, savedApi.apiKey)) {
       inlineApiErrors.value.apiKey = '密钥无法安全保存；模板草稿仍保留，请检查当前 uTools 的安全存储。'
       templateErrors.value.apiId = '请先解决新 API 的密钥保存问题。'
@@ -975,13 +1023,16 @@ function saveTemplate() {
     ...draft,
     name: draft.name.trim(),
     systemPrompt: draft.systemPrompt.trim(),
-    inference: cleanInferenceParams(draft.inference)
+    inference: cleanInferenceParams(draft.inference),
+    updatedAt: nowIso(),
+    deletedAt: undefined
   }
   if (saved.id) templates.value = templates.value.map(template => template.id === saved.id ? saved : template)
   else {
     saved.id = createId()
     templates.value.push(saved)
   }
+  templateTombstones = templateTombstones.filter(item => item.id !== saved.id)
   persist()
   closeTemplateEditor()
   notify('success', '模板已保存，并已注册到超级面板。')
@@ -989,7 +1040,7 @@ function saveTemplate() {
 }
 
 function copyTemplate(template: PromptTemplate) {
-  templates.value.push({ ...template, id: createId(), name: template.name + '（副本）', inference: { ...template.inference } })
+  templates.value.push({ ...template, id: createId(), name: template.name + '（副本）', inference: { ...template.inference }, updatedAt: nowIso(), deletedAt: undefined })
   persist()
   openMenu.value = ''
   notify('success', '已创建模板副本。')
@@ -1029,18 +1080,20 @@ function removeTemplate(template: PromptTemplate) {
   openMenu.value = ''
   openConfirmation({
     title: '删除模板？',
-    message: '“' + template.name + '”将从超级面板和本机模板列表中移除。',
+    message: '“' + template.name + '”将从超级面板和所有同步设备的模板列表中移除。',
     confirmLabel: '删除模板',
     danger: true,
     action: () => {
       const index = templates.value.findIndex(item => item.id === template.id)
       templates.value = templates.value.filter(item => item.id !== template.id)
+      templateTombstones = mergeSyncRecords(templateTombstones, [createTombstone(template.id)]) as SyncTombstone[]
       window.utools?.removeFeature?.(FEATURE_PREFIX + template.id)
       persist()
       notify('success', '模板已删除。', {
         actionLabel: '撤销',
         action: () => {
-          templates.value.splice(index, 0, template)
+          templateTombstones = templateTombstones.filter(item => item.id !== template.id)
+          templates.value.splice(index, 0, { ...template, updatedAt: nowIso(), deletedAt: undefined })
           persist()
           notify('success', '已恢复模板。')
         }
@@ -1401,7 +1454,8 @@ function applyImportedTemplateContent(content: string) {
         name: String(template.name || '导入模板').slice(0, 40),
         systemPrompt: String(template.systemPrompt || ''),
         apiId: getApi(String(template.apiId || '')) ? String(template.apiId) : apis.value[0]?.id || '',
-        inference: normalizeInference(template.inference as LegacyInferenceParams | undefined)
+        inference: normalizeInference(template.inference as LegacyInferenceParams | undefined),
+        updatedAt: nowIso()
       }
     }).filter(template => template.systemPrompt)
     templates.value.push(...added)
@@ -1460,12 +1514,9 @@ onMounted(() => {
   window.utools?.onDbPull?.(() => {
     cloudBootstrapComplete = true
     window.clearTimeout(cloudBootstrapTimer)
-    if (pendingCloudPersist) {
-      pendingCloudPersist = false
-      persist()
-      return
-    }
+    pendingCloudPersist = false
     reloadSyncedConfiguration(true)
+    persist()
   })
   window.utools?.onPluginOut((isKill: boolean) => {
     // Hiding the main window is expected while a floating result window remains active.

@@ -109,7 +109,7 @@ test('thinking expands until the first answer chunk and does not show an answer 
   assert.match(html, /const firstThinkingChunk = !thinkingText/)
   assert.match(html, /if \(firstThinkingChunk && !hasAnswerStarted\) thinking\.open = true/)
   assert.match(html, /if \(!hasAnswerStarted\) \{ hasAnswerStarted = true; finishThinking\(\); thinking\.open = false \}/)
-  assert.match(html, /hasAnswerStarted = false; thinkingStartedAt = 0; thinkingDurationMs = 0; thinkingLabel\.textContent = '思考中'; thinking\.hidden = true; thinking\.open = false/)
+  assert.match(html, /function reset\(\) \{[\s\S]*?hasAnswerStarted = false; thinkingStartedAt = 0; thinkingDurationMs = 0;[\s\S]*?thinkingLabel\.textContent = '思考中'; thinking\.hidden = true; thinking\.open = false/)
 })
 
 test('thinking label reports active and elapsed states while copy has no shortcut hint', () => {
@@ -119,4 +119,32 @@ test('thinking label reports active and elapsed states while copy has no shortcu
   assert.match(html, /minutes \+ 'm ' \+ remainder \+ 's'/)
   assert.doesNotMatch(html, /⌘C/)
   assert.doesNotMatch(html, /(?:document|window)\.addEventListener\(['"]key(?:down|press|up)/)
+})
+
+test('each follow-up keeps the completed thinking box and creates a new one', () => {
+  assert.match(html, /function createAssistantTurn\(parent\)/)
+  assert.match(html, /if \(thinkingText\) thinkingHistory\.push\(thinkingText\)/)
+  assert.match(html, /conversation\.appendChild\(followUp\)[\s\S]*?createAssistantTurn\(followUp\)/)
+  assert.match(html, /thinking = nextThinking[\s\S]*?thinkingContent = nextThinkingContent/)
+  assert.match(html, /nextThinking\.hidden = true[\s\S]*?nextThinking\.open = true/)
+  assert.match(html, /nextThinkingContent\.setAttribute\('aria-live', 'polite'\)/)
+  const appendFollowUp = html.match(/function appendFollowUp\(userText\) \{([\s\S]*?)\n      \}\n      function reset/)?.[1] || ''
+  assert.doesNotMatch(appendFollowUp, /thinkingContent\.textContent = ''/)
+  assert.doesNotMatch(appendFollowUp, /thinking\.hidden = true/)
+  assert.match(html, /thinkingHistory\.concat\(thinkingText \? \[thinkingText\] : \[\]\)/)
+})
+
+test('a follow-up thinking box appears only after a reasoning chunk arrives', () => {
+  assert.match(html, /nextThinking\.hidden = true/)
+  assert.match(html, /window\.resultWindow\.onThinking\(function \(chunk\)[\s\S]*?thinkingText \+= chunk; thinking\.hidden = false/)
+  assert.doesNotMatch(html, /createAssistantTurn\(followUp,\s*true\)/)
+})
+
+test('follow-up layout is visually distinct without changing the initial turn structure', () => {
+  assert.match(html, /id="conversation"><section id="initial-turn" class="assistant-turn"><details id="thinking"/)
+  assert.match(html, /\.follow-up\s*\{[\s\S]*?margin-top:\s*22px;[\s\S]*?border-top:\s*1px solid var\(--rule\)/)
+  assert.match(html, /\.follow-up-question\s*\{[\s\S]*?border-radius:\s*12px;[\s\S]*?background:\s*var\(--surface-hover\)/)
+  assert.match(html, /userLabel\.textContent = '你'/)
+  assert.match(html, /assistantLabel\.textContent = 'Instant LLM'/)
+  assert.match(html, /questionText\.textContent = userText/)
 })

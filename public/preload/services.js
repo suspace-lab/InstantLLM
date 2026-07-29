@@ -132,7 +132,11 @@ function setSyncedConfig(key, value) {
   if (!SYNCED_CONFIG_KEYS.has(key)) return false
   try {
     if (!window.utools?.dbStorage) return false
-    window.utools.dbStorage.setItem(key, value)
+    // Vue state is proxied and cannot cross uTools' structured-clone boundary.
+    // Persist a detached JSON snapshot so templates and any future structured
+    // configuration use the same cloud-safe representation.
+    const snapshot = JSON.parse(JSON.stringify(value))
+    window.utools.dbStorage.setItem(key, snapshot)
     return true
   } catch {
     return false
@@ -253,7 +257,10 @@ function createLoaderWindow(cursor, requestId, onReady, theme) {
     resizable: false,
     movable: true,
     focusable: false,
-    webPreferences: { preload: 'preload/loading.js' }
+    webPreferences: {
+      preload: 'preload/loading.js',
+      backgroundThrottling: false
+    }
   }, onReady)
 }
 

@@ -255,9 +255,9 @@ export class MathOrbitRenderer {
       const proximity = smoothstep(0, 1, proximityLinear);
 
       // Perspective supplies the size cue. Distance alone supplies luminance.
-      const baseRadius = side * 0.0131;
+      const baseRadius = side * 0.0262;
       const radius = baseRadius * perspective * mix(0.88, 1.16, Math.pow(proximity, 0.8));
-      const alpha = mix(0.14, 1, Math.pow(proximity, 1.18));
+      const alpha = mix(0.06, 1, Math.pow(proximity, 1.4));
 
       dots.push({
         x,
@@ -279,7 +279,7 @@ export class MathOrbitRenderer {
       ctx.shadowColor = this.options.foreground || '#ffffff';
       ctx.shadowBlur = side * 0.031 * Math.pow(dot.proximity, 2.35);
       ctx.beginPath();
-      ctx.arc(dot.x, dot.y, Math.max(0.5, dot.radius), 0, TAU);
+      ctx.arc(dot.x, dot.y, Math.max(1, dot.radius), 0, TAU);
       ctx.fill();
       ctx.restore();
     }
