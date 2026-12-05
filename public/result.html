@@ -37,6 +37,9 @@
         --pre-border: #3b3b3b;
         --pre-bg: #111111;
         --pre-text: #e5e5e5;
+        --table-border: #414141;
+        --table-header-bg: #242424;
+        --table-row-alt-bg: rgba(255, 255, 255, .025);
         --link: #8fc3ff;
         --thinking-border: #3b3b3b;
         --thinking-bg: #222222;
@@ -82,6 +85,9 @@
         --pre-border: #dcd9d5;
         --pre-bg: #f4f3f1;
         --pre-text: #3f3d3a;
+        --table-border: #d8d5d1;
+        --table-header-bg: #efeeeb;
+        --table-row-alt-bg: rgba(0, 0, 0, .018);
         --link: #176fb9;
         --thinking-border: #ddd9d5;
         --thinking-bg: #f5f4f2;
@@ -128,6 +134,9 @@
           --pre-border: #dcd9d5;
           --pre-bg: #f4f3f1;
           --pre-text: #3f3d3a;
+          --table-border: #d8d5d1;
+          --table-header-bg: #efeeeb;
+          --table-row-alt-bg: rgba(0, 0, 0, .018);
           --link: #176fb9;
           --thinking-border: #ddd9d5;
           --thinking-bg: #f5f4f2;
@@ -230,6 +239,12 @@
       .answer code { padding: .12em .32em; border-radius: 4px; color: var(--inline-code-text); background: var(--inline-code-bg); font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
       .answer pre { margin: 0 0 .85em; padding: 11px; overflow: auto; border: 1px solid var(--pre-border); border-radius: 8px; background: var(--pre-bg); }
       .answer pre code { padding: 0; color: var(--pre-text); background: transparent; }
+      .answer table { display: block; width: max-content; min-width: 100%; max-width: 100%; margin: 0 0 .85em; overflow-x: auto; border: 1px solid var(--table-border); border-spacing: 0; border-collapse: separate; border-radius: 8px; font-size: .95em; }
+      .answer th, .answer td { padding: 7px 10px; border-right: 1px solid var(--table-border); border-bottom: 1px solid var(--table-border); text-align: left; vertical-align: top; }
+      .answer th { background: var(--table-header-bg); font-weight: 700; }
+      .answer tbody tr:nth-child(even) td { background: var(--table-row-alt-bg); }
+      .answer tr > :last-child { border-right: 0; }
+      .answer tbody tr:last-child td { border-bottom: 0; }
       .answer a { color: var(--link); text-decoration: underline; }
       .thinking { margin: 0 0 14px; border: 1px solid var(--thinking-border); border-radius: 10px; background: var(--thinking-bg); }
       .thinking[hidden], #error[hidden] { display: none; }
@@ -496,7 +511,18 @@
       </footer>
       <span class="resize-grip" aria-hidden="true"></span>
     </section>
+    <script src="./vendor/marked.umd.js"></script>
+    <script src="./vendor/purify.min.js"></script>
     <script>
+      if (window.DOMPurify) {
+        DOMPurify.addHook('afterSanitizeAttributes', function (node) {
+          if (node.tagName === 'A' && node.hasAttribute('href')) {
+            node.setAttribute('target', '_blank')
+            node.setAttribute('rel', 'noopener noreferrer')
+          }
+        })
+      }
+
       let text = ''
       let thinkingText = ''
       let thinkingHistory = []
@@ -540,42 +566,16 @@
       const copyFull = document.getElementById('copy-full')
       const jump = document.getElementById('jump')
       const dragHandle = document.getElementById('drag-handle')
-      const tick = String.fromCharCode(96)
       let closeSent = false
       function escapeHtml(value) { return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;') }
-      function safeUrl(value) { try { const url = new URL(value); return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : '#' } catch { return '#' } }
-      function renderInline(value) {
-        let html = escapeHtml(value)
-        html = html.replace(new RegExp(tick + '([^' + tick + ']+)' + tick, 'g'), '<code>$1</code>')
-        html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_match, label, url) { return '<a href="' + escapeHtml(safeUrl(url.replace(/&amp;/g, '&'))) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>' })
-        html = html.replace(/\*\*(.+?)\*\*|__(.+?)__/g, function (_match, bold, underscore) { return '<strong>' + (bold || underscore) + '</strong>' })
-        html = html.replace(/~~(.+?)~~/g, '<s>$1</s>')
-        return html.replace(/\*([^*\n]+)\*|_([^_\n]+)_/g, function (_match, italic, underscore) { return '<em>' + (italic || underscore) + '</em>' })
-      }
       function renderMarkdown(value) {
-        const blocks = []
-        const codePattern = new RegExp(tick + tick + tick + '[^\\n]*\\n?([\\s\\S]*?)' + tick + tick + tick, 'g')
-        const source = String(value || '').replace(/\r/g, '').replace(codePattern, function (_match, code) { const token = '\u0000CODE' + blocks.length + '\u0000'; blocks.push('<pre><code>' + escapeHtml(code.replace(/\n$/, '')) + '</code></pre>'); return token })
-        const output = []
-        let paragraph = []
-        let listType = ''
-        const flushParagraph = function () { if (paragraph.length) { output.push('<p>' + renderInline(paragraph.join('\n')).replace(/\n/g, '<br>') + '</p>'); paragraph = [] } }
-        const closeList = function () { if (listType) { output.push('</' + listType + '>'); listType = '' } }
-        source.split('\n').forEach(function (line) {
-          const code = line.match(/^\u0000CODE(\d+)\u0000$/)
-          const heading = line.match(/^(#{1,6})\s+(.+)$/)
-          const unordered = line.match(/^[-*+]\s+(.+)$/)
-          const ordered = line.match(/^\d+\.\s+(.+)$/)
-          if (code) { flushParagraph(); closeList(); output.push(blocks[Number(code[1])]); return }
-          if (!line.trim()) { flushParagraph(); closeList(); return }
-          if (heading) { flushParagraph(); closeList(); const level = heading[1].length; output.push('<h' + level + '>' + renderInline(heading[2]) + '</h' + level + '>'); return }
-          if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) { flushParagraph(); closeList(); output.push('<hr>'); return }
-          if (unordered || ordered) { flushParagraph(); const nextList = unordered ? 'ul' : 'ol'; if (listType && listType !== nextList) closeList(); if (!listType) { listType = nextList; output.push('<' + listType + '>') } output.push('<li>' + renderInline((unordered || ordered)[1]) + '</li>'); return }
-          if (line.startsWith('>')) { flushParagraph(); closeList(); output.push('<blockquote>' + renderInline(line.replace(/^>\s?/, '')) + '</blockquote>'); return }
-          paragraph.push(line)
+        if (!window.marked?.parse || !window.DOMPurify?.sanitize) return '<p>' + escapeHtml(value || '').replace(/\n/g, '<br>') + '</p>'
+        const parsed = marked.parse(String(value || ''), { async: false, breaks: true, gfm: true })
+        return DOMPurify.sanitize(parsed, {
+          USE_PROFILES: { html: true },
+          FORBID_TAGS: ['style'],
+          FORBID_ATTR: ['style']
         })
-        flushParagraph(); closeList()
-        return output.join('').replace(/\u0000CODE(\d+)\u0000/g, function (_match, index) { return blocks[Number(index)] })
       }
       function scrollToLatest() { content.scrollTop = content.scrollHeight; followOutput = true; jump.classList.remove('visible') }
       function renderAnswerSegment(segment) { if (markdownEnabled) { segment.element.classList.remove('raw'); segment.element.innerHTML = renderMarkdown(segment.text) } else { segment.element.classList.add('raw'); segment.element.textContent = segment.text } }

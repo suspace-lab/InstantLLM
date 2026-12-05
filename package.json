@@ -4,11 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sync:vendor": "node scripts/sync-vendor-assets.mjs",
+    "predev": "npm run sync:vendor",
     "dev": "vite",
+    "prebuild": "npm run sync:vendor",
     "build": "vite build",
+    "pretest": "npm run sync:vendor",
     "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
+    "dompurify": "^3.4.13",
+    "marked": "^18.0.9",
     "vue": "^3.5.13"
   },
   "devDependencies": {

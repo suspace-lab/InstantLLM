@@ -7,12 +7,12 @@ const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.vue'), 'utf8'
 const preload = fs.readFileSync(path.join(__dirname, '..', 'public', 'preload', 'services.js'), 'utf8')
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'plugin.json'), 'utf8'))
 
-test('templates and public API config merge uTools synced storage with local records', () => {
+test('templates and public API config use uTools synced storage as the canonical state', () => {
   assert.match(app, /SYNCED_STORAGE_KEYS = new Set\(\[STORAGE_APIS, STORAGE_TEMPLATES, STORAGE_SCHEMA\]\)/)
   assert.match(app, /getSyncedConfig\?\.\(key\)/)
   assert.match(app, /setSyncedConfig\?\.\(key, value\)/)
   assert.match(app, /const value = localStorage\.getItem\(key\)/)
-  assert.match(app, /mergeSyncRecords\(localValue, parsed\)/)
+  assert.doesNotMatch(app, /mergeSyncRecords\(localValue, parsed\)/)
   assert.match(app, /saveSynced\(STORAGE_APIS, \[\.\.\.persisted\.publicApis, \.\.\.apiTombstones\]\)/)
   assert.match(app, /saveSynced\(STORAGE_TEMPLATES, \[\.\.\.templates\.value, \.\.\.templateTombstones\]\)/)
   assert.match(preload, /SYNCED_CONFIG_KEYS = new Set\(\[[\s\S]*?'instant-llm\/apis'[\s\S]*?'instant-llm\/templates'/)
@@ -29,6 +29,7 @@ test('cloud configuration waits for initial replication and refreshes on later p
   assert.match(app, /bootstrapCloudConfiguration\(\)/)
   assert.match(app, /onDbPull\?\.\(/)
   assert.match(app, /reloadSyncedConfiguration\(true\)/)
+  assert.match(app, /if \(window\.services\?\.isDevelopment\?\.\(\)\) return/)
 })
 
 test('template shortcuts and main search push reuse uTools entry points', () => {
@@ -36,6 +37,15 @@ test('template shortcuts and main search push reuse uTools entry points', () => 
   assert.match(app, /redirectHotKeySetting\(template\.name, true\)/)
   assert.match(app, /onMainPush\?\.\(/)
   assert.match(app, /templateId: template\.id/)
+})
+
+test('starter templates offer the intent-aware selected-text interpreter', () => {
+  assert.match(app, /name: '智能解读'/)
+  assert.match(app, /你是一位高效、通透的“划词上下文助手”/)
+  assert.match(app, /外语文本\/长难句：翻译并解析重点词汇\/句型/)
+  assert.match(app, /代码\/报错信息：解释代码逻辑、指出 Bug 或给出重构\/修复建议/)
+  assert.match(app, /泛读长文本\/段落：提取核心要点或一句话总结/)
+  assert.doesNotMatch(app, /name: '提炼要点'/)
 })
 
 test('uTools AI and native file dialogs are exposed without replacing compatible APIs', () => {

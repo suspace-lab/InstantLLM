@@ -17,7 +17,8 @@ function createPreload({
   aiModels = [{ id: 'utools-model', label: 'uTools Model', description: 'test model' }],
   aiImplementation,
   openDialogPath,
-  saveDialogPath
+  saveDialogPath,
+  isDev = false
 } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'instant-llm-services-'))
   const sentEvents = []
@@ -31,6 +32,7 @@ function createPreload({
   let mainWindowShown = 0
   const cryptoValues = new Map()
   const utools = {
+    isDev: () => isDev,
     getPath: () => userData,
     getCursorScreenPoint: () => ({ x: 80, y: 80 }),
     getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }),
@@ -173,6 +175,57 @@ test('template and public API config persist in uTools cloud-synced storage', ()
   assert.equal(JSON.stringify(nextSession.services.getSyncedConfig('instant-llm/apis')), JSON.stringify(apis))
   assert.equal(JSON.stringify(nextSession.services.getSyncedConfig('instant-llm/templates')), JSON.stringify(templates))
   assert.equal(nextSession.services.getSyncedConfig('unrelated-key'), undefined)
+})
+
+test('development config, theme, secrets, and cloud bootstrap are isolated from production', () => {
+  const sharedStorage = new Map([
+    ['instant-llm/apis', [{ id: 'prod-api', model: 'production' }]],
+    ['instant-llm/floating-theme', 'light']
+  ])
+  const development = createPreload({ dbStorageValues: sharedStorage, utoolsCryptoStorage: true, cloudState: 1, isDev: true })
+
+  assert.equal(development.services.isDevelopment(), true)
+  assert.equal(development.services.getSyncedConfig('instant-llm/apis'), undefined)
+  assert.equal(development.services.getFloatingThemePreference(), null)
+  assert.equal(development.services.cloudSyncState(), null)
+
+  development.services.setSyncedConfig('instant-llm/apis', [{ id: 'dev-api', model: 'development' }])
+  development.services.setFloatingThemePreference('dark')
+  development.services.setSecret('api-key', 'development-secret')
+
+  assert.equal(sharedStorage.get('instant-llm/apis')[0].id, 'prod-api')
+  assert.equal(sharedStorage.get('instant-llm/floating-theme'), 'light')
+  assert.equal(sharedStorage.get('instant-llm-dev/apis')[0].id, 'dev-api')
+  assert.equal(sharedStorage.get('instant-llm-dev/floating-theme'), 'dark')
+  assert.equal(development.cryptoValues.has('instant-llm/secret/api-key'), false)
+  assert.equal(development.cryptoValues.get('instant-llm-dev/secret/api-key'), 'development-secret')
+})
+
+test('production config writes retain rolling recovery snapshots', () => {
+  const original = [{ id: 'prod-api', model: 'original' }]
+  const sharedStorage = new Map([['instant-llm/apis', original]])
+  const production = createPreload({ dbStorageValues: sharedStorage })
+
+  production.services.setSyncedConfig('instant-llm/apis', [{ id: 'prod-api', model: 'updated' }])
+
+  const backups = sharedStorage.get('instant-llm/config-backups')
+  assert.equal(backups.length, 1)
+  assert.equal(backups[0].key, 'instant-llm/apis')
+  assert.equal(backups[0].value[0].model, 'original')
+})
+
+test('unchanged production config does not trigger another database revision', () => {
+  const original = [{ id: 'prod-api', model: 'original' }]
+  const sharedStorage = new Map([['instant-llm/apis', original]])
+  let writes = 0
+  const production = createPreload({ dbStorageValues: sharedStorage })
+  const originalSet = sharedStorage.set.bind(sharedStorage)
+  sharedStorage.set = (key, value) => { writes += 1; return originalSet(key, value) }
+
+  production.services.setSyncedConfig('instant-llm/apis', JSON.parse(JSON.stringify(original)))
+
+  assert.equal(writes, 0)
+  assert.equal(sharedStorage.has('instant-llm/config-backups'), false)
 })
 
 test('cloud-synced structured config is detached from reactive-style proxy values', () => {

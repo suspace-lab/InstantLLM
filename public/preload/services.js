@@ -15,13 +15,50 @@ const LOADER_WINDOW_HEIGHT = 78
 const LOADER_ORBIT_TOP = 8
 const LOADER_CURSOR_GAP = 12
 const UTOOLS_SECRET_PREFIX = 'instant-llm/secret/'
+const DEV_STORAGE_PREFIX = 'instant-llm-dev/'
 const FLOATING_THEME_PREFERENCE_KEY = 'instant-llm/floating-theme'
+const CONFIG_BACKUP_KEY = 'instant-llm/config-backups'
 const SYNCED_CONFIG_KEYS = new Set([
   'instant-llm/apis',
   'instant-llm/templates',
   'instant-llm/schema-version'
 ])
 const activeRequests = new Map()
+
+function isDevelopment() {
+  try {
+    return Boolean(window.utools?.isDev?.())
+  } catch {
+    return false
+  }
+}
+
+function scopedStorageKey(key) {
+  if (!isDevelopment() || !String(key).startsWith('instant-llm/')) return key
+  return DEV_STORAGE_PREFIX + String(key).slice('instant-llm/'.length)
+}
+
+function readStorageItem(key) {
+  const storage = window.utools?.dbStorage
+  if (!storage) return undefined
+  const scopedKey = scopedStorageKey(key)
+  const value = storage.getItem(scopedKey)
+  return value
+}
+
+function backupProductionConfig(key) {
+  if (isDevelopment() || !SYNCED_CONFIG_KEYS.has(key)) return
+  const storage = window.utools?.dbStorage
+  const previous = storage?.getItem(key)
+  if (previous === undefined || previous === null) return
+  const storedBackups = storage.getItem(CONFIG_BACKUP_KEY)
+  const backups = Array.isArray(storedBackups) ? storedBackups : []
+  const serialized = JSON.stringify(previous)
+  const latestForKey = backups.find(entry => entry?.key === key)
+  if (latestForKey && JSON.stringify(latestForKey.value) === serialized) return
+  backups.unshift({ key, createdAt: new Date().toISOString(), value: JSON.parse(serialized) })
+  storage.setItem(CONFIG_BACKUP_KEY, backups.slice(0, 20))
+}
 
 function getChatCompletionsUrl(baseUrl) {
   const base = String(baseUrl || '').trim().replace(/\/+$/, '')
@@ -101,7 +138,7 @@ function normalizeFloatingTheme(value) {
 
 function getFloatingThemePreference() {
   try {
-    const value = window.utools?.dbStorage?.getItem(FLOATING_THEME_PREFERENCE_KEY)
+    const value = readStorageItem(FLOATING_THEME_PREFERENCE_KEY)
     return value === 'dark' || value === 'light' || value === 'system' ? value : null
   } catch {
     return null
@@ -112,7 +149,7 @@ function setFloatingThemePreference(value) {
   const normalized = normalizeFloatingTheme(value)
   try {
     if (!window.utools?.dbStorage) return false
-    window.utools.dbStorage.setItem(FLOATING_THEME_PREFERENCE_KEY, normalized)
+    window.utools.dbStorage.setItem(scopedStorageKey(FLOATING_THEME_PREFERENCE_KEY), normalized)
     return true
   } catch {
     return false
@@ -122,7 +159,7 @@ function setFloatingThemePreference(value) {
 function getSyncedConfig(key) {
   if (!SYNCED_CONFIG_KEYS.has(key)) return undefined
   try {
-    return window.utools?.dbStorage?.getItem(key)
+    return readStorageItem(key)
   } catch {
     return undefined
   }
@@ -136,7 +173,11 @@ function setSyncedConfig(key, value) {
     // Persist a detached JSON snapshot so templates and any future structured
     // configuration use the same cloud-safe representation.
     const snapshot = JSON.parse(JSON.stringify(value))
-    window.utools.dbStorage.setItem(key, snapshot)
+    const scopedKey = scopedStorageKey(key)
+    const current = window.utools.dbStorage.getItem(scopedKey)
+    if (current !== undefined && current !== null && JSON.stringify(current) === JSON.stringify(snapshot)) return true
+    backupProductionConfig(key)
+    window.utools.dbStorage.setItem(scopedKey, snapshot)
     return true
   } catch {
     return false
@@ -144,6 +185,7 @@ function setSyncedConfig(key, value) {
 }
 
 function cloudSyncState() {
+  if (isDevelopment()) return null
   try {
     return window.utools?.db?.replicateStateFromCloud?.()
   } catch {
@@ -612,12 +654,13 @@ function secretStorageBackend() {
 }
 
 function utoolsSecretKey(id) {
-  return UTOOLS_SECRET_PREFIX + encodeURIComponent(String(id))
+  const prefix = isDevelopment() ? DEV_STORAGE_PREFIX + 'secret/' : UTOOLS_SECRET_PREFIX
+  return prefix + encodeURIComponent(String(id))
 }
 
 function secretFilePath() {
   const base = window.utools?.getPath?.('userData') || process.cwd()
-  return path.join(base, 'instant-llm-secrets.json')
+  return path.join(base, isDevelopment() ? 'instant-llm-dev-secrets.json' : 'instant-llm-secrets.json')
 }
 
 function readSecrets() {
@@ -917,6 +960,7 @@ ipcRenderer.on('instant-llm:result-action', (_event, action) => {
 })
 
 window.services = {
+  isDevelopment,
   copyText(text) {
     clipboard.writeText(String(text || ''))
   },

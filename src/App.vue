@@ -94,7 +94,26 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 ]
 
 const STARTER_TEMPLATES = [
-  { name: '提炼要点', systemPrompt: '请用清晰、简洁的中文提炼以下文本的关键要点。先给出一句总结，再列出不超过 5 条要点。' },
+  {
+    name: '智能解读',
+    systemPrompt: `你是一位高效、通透的“划词上下文助手”。用户会发送一段在任意场景（网页、电子书、代码编辑器、聊天记录等）中选中的文本。
+
+请按照以下逻辑处理：
+
+1. 快速意图识别：
+根据文本特征判断用户的潜在需求：
+- 外语文本/长难句：翻译并解析重点词汇/句型。
+- 专业术语/概念/缩写：提供通俗易懂的解释与使用场景。
+- 代码/报错信息：解释代码逻辑、指出 Bug 或给出重构/修复建议。
+- 待优化文本/错字/病句：直接提供润色/纠错后的文本及修改理由。
+- 提问/指令类文本：直接回答问题或执行相应指令。
+- 泛读长文本/段落：提取核心要点或一句话总结。
+
+2. 响应原则：
+- 开门见山：拒绝任何废话（如“收到，这段文本的意思是…”或“根据您的需求…”），直接输出最核心的内容。
+- 结构清晰：优先使用加粗重点、分点（Bullet Points）或表格呈现信息。
+- 控制篇幅：除非用户选中的文本非常繁杂，否则回答应尽量精炼、利落。`
+  },
   { name: '润色中文', systemPrompt: '请在不改变原意的前提下润色以下中文，使表达自然、准确且易读。只输出润色后的文本。' },
   { name: '翻译为英文', systemPrompt: '请把以下内容翻译成自然、专业的英文。保留原有的结构、列表和代码。' },
   { name: '解释代码', systemPrompt: '请解释以下代码的作用、关键逻辑和可能的注意事项。用适合开发者快速理解的中文回答。' }
@@ -115,7 +134,7 @@ const STORAGE_PREFERENCES = 'instant-llm/history-preferences'
 const STORAGE_FLOATING_THEME = 'instant-llm/floating-theme'
 const STORAGE_SCHEMA = 'instant-llm/schema-version'
 const SYNCED_STORAGE_KEYS = new Set([STORAGE_APIS, STORAGE_TEMPLATES, STORAGE_SCHEMA])
-const FEATURE_PREFIX = 'instant-llm-template-'
+const FEATURE_PREFIX = window.services?.isDevelopment?.() ? 'instant-llm-dev-template-' : 'instant-llm-template-'
 const NEW_API = '__new_api__'
 const SCHEMA_VERSION = 3
 const REASONING_EFFORT_OPTIONS = ['none', 'minimal', 'low', 'medium', 'high']
@@ -287,13 +306,8 @@ function load<T>(key: string, fallback: T): T {
     const syncedValue = window.services?.getSyncedConfig?.(key)
     if (syncedValue === undefined || syncedValue === null) return localValue
     const parsed = typeof syncedValue === 'string' ? JSON.parse(syncedValue) : syncedValue as T
-    if (
-      (key === STORAGE_APIS || key === STORAGE_TEMPLATES)
-      && Array.isArray(localValue)
-      && Array.isArray(parsed)
-    ) {
-      return mergeSyncRecords(localValue, parsed) as T
-    }
+    // uTools dbStorage is the canonical synced state. Merging browser
+    // localStorage here can leak stale development records into production.
     return parsed
   } catch {
     return localValue
@@ -1512,6 +1526,7 @@ onMounted(() => {
     return true
   })
   window.utools?.onDbPull?.(() => {
+    if (window.services?.isDevelopment?.()) return
     cloudBootstrapComplete = true
     window.clearTimeout(cloudBootstrapTimer)
     pendingCloudPersist = false

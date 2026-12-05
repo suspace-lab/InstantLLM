@@ -148,3 +148,18 @@ test('follow-up layout is visually distinct without changing the initial turn st
   assert.match(html, /assistantLabel\.textContent = 'Instant LLM'/)
   assert.match(html, /questionText\.textContent = userText/)
 })
+
+test('floating result uses a sanitized open-source GFM renderer with responsive tables', async () => {
+  assert.match(html, /<script src="\.\/vendor\/marked\.umd\.js"><\/script>/)
+  assert.match(html, /<script src="\.\/vendor\/purify\.min\.js"><\/script>/)
+  assert.doesNotMatch(html, /<script type="module"/)
+  assert.match(html, /if \(!window\.marked\?\.parse \|\| !window\.DOMPurify\?\.sanitize\) return '<p>' \+ escapeHtml/)
+  assert.match(html, /marked\.parse\(String\(value \|\| ''\), \{ async: false, breaks: true, gfm: true \}\)/)
+  assert.match(html, /DOMPurify\.sanitize\(parsed, \{[\s\S]*?USE_PROFILES: \{ html: true \}[\s\S]*?FORBID_TAGS: \['style'\][\s\S]*?FORBID_ATTR: \['style'\]/)
+  assert.match(html, /DOMPurify\.addHook\('afterSanitizeAttributes'[\s\S]*?target', '_blank'[\s\S]*?rel', 'noopener noreferrer'/)
+  assert.match(html, /\.answer table \{[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto/)
+
+  const { marked } = await import('marked')
+  const rendered = marked.parse('| Name | Status |\n| :--- | ---: |\n| API | Ready |', { gfm: true })
+  assert.match(rendered, /<table>[\s\S]*?<th align="left">Name<\/th>[\s\S]*?<th align="right">Status<\/th>[\s\S]*?<td align="left">API<\/td>/)
+})
